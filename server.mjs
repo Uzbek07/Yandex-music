@@ -299,8 +299,12 @@ server.on('error', (e) => {
   process.exit(1);
 });
 
-server.listen(PORT, '127.0.0.1', () => {
+server.listen(PORT, '0.0.0.0', () => {
   const url = `http://localhost:${PORT}`;
   console.log(`Yandex Music Desktop running at ${url}`);
+  if (process.env.NODE_ENV !== 'production') {
+    openBrowser(url);
+  }
+});
   openBrowser(url);
 });
