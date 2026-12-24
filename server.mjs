@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
+import { exec } from 'node:child_process';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST = path.join(__dirname, 'dist');
@@ -13,14 +14,20 @@ const PORT = Number(process.env.PORT || 8787);
 
 const YM_API = 'https://api.music.yandex.net';
 const OAUTH = 'https://oauth.yandex.ru';
-// Official public client_id/secret used by Yandex Music (device flow) - same as MarshalX/yandex-music-api
 const CLIENT_ID = process.env.YM_CLIENT_ID || '23cabbbdc6cd418abb4b39c32c41195d';
 const CLIENT_SECRET = process.env.YM_CLIENT_SECRET || '53bc75238f0c4d08a118e51fe9203300';
 const DEVICE_NAME = 'MusicDesktop';
 
 function ensureData() { fs.mkdirSync(DATA_DIR, { recursive: true }); }
 function readSession() {
-  try { return JSON.parse(fs.readFileSync(SESSION_FILE, 'utf-8')); } catch { return null; }
+  try {
+    const s = JSON.parse(fs.readFileSync(SESSION_FILE, 'utf-8'));
+    if (s?.access_token) return s;
+  } catch {}
+  if (process.env.YM_ACCESS_TOKEN) {
+    return { access_token: process.env.YM_ACCESS_TOKEN, token_type: 'env' };
+  }
+  return null;
 }
 function writeSession(s) { ensureData(); fs.writeFileSync(SESSION_FILE, JSON.stringify(s, null, 2), 'utf-8'); }
 function clearSession() { try { fs.unlinkSync(SESSION_FILE); } catch {} }
@@ -95,11 +102,9 @@ async function getDirectLink(trackId) {
   const info = await ymFetch(`/tracks/${encodeURIComponent(trackId)}/download-info`);
   if (info.status !== 200) return { error: info.data, status: info.status };
   const list = info.data?.result || [];
-  // prefer mp3 high bitrate
   const sorted = [...list].sort((a,b) => (b.bitrateInKbps||0) - (a.bitrateInKbps||0));
   const chosen = sorted.find(x => x.codec === 'mp3') || sorted[0];
   if (!chosen?.downloadInfoUrl) return { error: 'No downloadInfoUrl', status: 404 };
-  // downloadInfoUrl may require auth header sometimes; try both
   let xmlResp = await requestUrl(chosen.downloadInfoUrl + (chosen.downloadInfoUrl.includes('?') ? '&' : '?') + 'format=json');
   let xml = xmlResp.body.toString('utf-8');
   let host, pathp, ts, s;
@@ -164,7 +169,6 @@ function serveStatic(req, res, urlPath) {
 }
 
 async function handleApi(req, res, url) {
-  // AUTH
   if (req.method === 'POST' && url.pathname === '/api/auth/start') {
     const deviceId = 'desktop-' + crypto.randomBytes(5).toString('hex');
     const body = new URLSearchParams({ client_id: CLIENT_ID, device_id: deviceId, device_name: DEVICE_NAME }).toString();
@@ -188,7 +192,6 @@ async function handleApi(req, res, url) {
       return sendJson(res, 200, { ok: true });
     }
     if (data.error === 'authorization_pending') return sendJson(res, 202, { status: 'pending' });
-    // expired or denied
     clearSession();
     return sendJson(res, 400, { error: data.error || 'auth_failed', data });
   }
@@ -198,7 +201,6 @@ async function handleApi(req, res, url) {
     let body; try { body = JSON.parse(raw); } catch { body = {}; }
     const token = (body.token || '').trim();
     if (!token) return sendJson(res, 400, { error: 'Token required' });
-    // verify
     const me = await ymFetch('/account/status', { token });
     if (me.status !== 200) return sendJson(res, 401, { error: 'Invalid token', detail: me.data });
     writeSession({ access_token: token, token_type: 'manual', saved_at: Date.now() });
@@ -218,7 +220,6 @@ async function handleApi(req, res, url) {
     return sendJson(res, 200, { authorized: true, account: null, warn: me.status });
   }
 
-  // PROXY to Yandex Music API (GET/POST)
   if (url.pathname.startsWith('/api/ym/')) {
     const s = readSession();
     if (!s?.access_token) return sendJson(res, 401, { error: 'Not authorized' });
@@ -237,7 +238,6 @@ async function handleApi(req, res, url) {
     return sendJson(res, r.status, r.data);
   }
 
-  // DIRECT LINK for a track
   if (req.method === 'GET' && url.pathname.startsWith('/api/track/')) {
     const m = url.pathname.match(/^\/api\/track\/(\d+)\/direct$/);
     if (!m) return sendJson(res, 404, { error: 'Not found' });
@@ -252,7 +252,6 @@ async function handleApi(req, res, url) {
     }
   }
 
-  // AUDIO PROXY (redirects to resolved direct url, streams bytes)
   if (req.method === 'GET' && url.pathname.startsWith('/api/audio/')) {
     const m = url.pathname.match(/^\/api\/audio\/(\d+)$/);
     if (!m) return sendJson(res, 404, { error: 'Not found' });
@@ -283,7 +282,6 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-import { exec } from 'node:child_process';
 function openBrowser(url) {
   const cmd = process.platform === 'win32' ? `start "" "${url}"` : (process.platform === 'darwin' ? `open "${url}"` : `xdg-open "${url}"`);
   exec(cmd, () => {});
@@ -305,6 +303,4 @@ server.listen(PORT, '0.0.0.0', () => {
   if (process.env.NODE_ENV !== 'production') {
     openBrowser(url);
   }
-});
-  openBrowser(url);
 });
