@@ -1,0 +1,137 @@
+const BASE = '/api'
+
+export class ApiError extends Error {
+  constructor(message, { status, data } = {}) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+    this.data = data
+  }
+}
+
+export async function api(path, { method = 'GET', body, headers = {}, ...rest } = {}) {
+  const isStr = typeof body === 'string'
+  const h = { ...(isStr ? {} : { 'Content-Type': 'application/json' }), ...headers }
+  let res
+  try {
+    res = await fetch(`${BASE}${path}`, {
+      method,
+      headers: h,
+      body: body === undefined ? undefined : (isStr ? body : JSON.stringify(body)),
+      ...rest,
+    })
+  } catch (e) {
+    throw new ApiError('Network request failed', { status: 0, data: null })
+  }
+  const text = await res.text()
+  let data = null
+  try { data = text ? JSON.parse(text) : null } catch { data = text }
+  if (!res.ok) {
+    const msg = (data && (data.error || data.message || data.detail)) || `Request failed (${res.status})`
+    throw new ApiError(typeof msg === 'string' ? msg : JSON.stringify(msg), { status: res.status, data })
+  }
+  return data
+}
+
+export const authApi = {
+  status: () => api('/auth/status'),
+  start: () => api('/auth/start', { method: 'POST' }),
+  poll: () => api('/auth/poll', { method: 'POST' }),
+  token: (token) => api('/auth/token', { method: 'POST', body: { token } }),
+  logout: () => api('/auth/logout', { method: 'POST' }).catch(() => {}),
+}
+
+export const ym = {
+  get: (path, params = {}) => {
+    const q = new URLSearchParams()
+    for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== '') q.set(k, String(v))
+    const qs = q.toString()
+    return api(`/ym${path}${qs ? `?${qs}` : ''}`)
+  },
+  post: (path, body) => api(`/ym${path}`, { method: 'POST', body }),
+  postForm: (path, params = {}) => {
+    const q = new URLSearchParams()
+    for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== '') q.set(k, String(v))
+    return api(`/ym${path}`, { method: 'POST', body: q.toString(), headers: { 'Content-Type': 'application/x-www-form-urlencoded' } })
+  },
+}
+
+export function coverUrl(uri, size = 200) {
+  if (!uri) return ''
+  if (uri.startsWith('http')) return uri.replace('%%', `${size}x${size}`)
+  return `https://${uri.replace('%%', `${size}x${size}`)}`
+}
+
+export function normalizeTrack(t) {
+  if (!t) return null
+  const id = t.id || t.trackId || t.realId
+  const artists = (t.artists || []).map(a => ({ id: a.id, name: a.name }))
+  const albums = (t.albums || [])
+  const coverUri = t.coverUri || t.ogImage || albums[0]?.coverUri || ''
+  return {
+    id,
+    realId: t.realId || id,
+    title: t.title || 'Без названия',
+    artists,
+    artistText: artists.length ? artists.map(a => a.name).join(', ') : (t.matchedTrack?.artists?.map(a=>a.name).join(', ') || 'Неизвестный исполнитель'),
+    duration: Math.round((t.durationMs || 0) / 1000) || (t.duration || 0),
+    coverUri,
+    cover: coverUrl(coverUri, 200),
+    coverBig: coverUrl(coverUri, 400),
+    ogImage: t.ogImage ? coverUrl(t.ogImage, 400) : coverUrl(coverUri, 400),
+    albums,
+    albumId: albums[0]?.id || null,
+    available: t.available !== false,
+    lyricsAvailable: !!t.lyricsAvailable,
+    contentWarning: t.contentWarning,
+    explicit: !!t.explicit || t.contentWarning === 'explicit',
+    type: t.type || 'music',
+  }
+}
+
+export function normalizePlaylist(p) {
+  if (!p) return null
+  const coverUri = p.cover?.uri || p.ogImage || p.coverUri || ''
+  return {
+    kind: p.kind,
+    uid: p.uid || p.owner?.uid,
+    title: p.title || 'Плейлист',
+    description: p.description || '',
+    cover: coverUrl(coverUri, 300),
+    trackCount: p.trackCount || (p.tracks?.length || 0),
+    owner: p.owner?.name || p.owner?.login || '',
+    tracks: Array.isArray(p.tracks) ? p.tracks.map(x => normalizeTrack(x.track || x)).filter(Boolean) : null,
+  }
+}
+
+export function normalizeAlbum(a) {
+  if (!a) return null
+  const coverUri = a.coverUri || a.ogImage || ''
+  return {
+    id: a.id,
+    title: a.title || 'Альбом',
+    year: a.year,
+    cover: coverUrl(coverUri, 300),
+    artists: (a.artists || []).map(x => ({ id: x.id, name: x.name })),
+    artistText: (a.artists || []).map(x => x.name).join(', '),
+    trackCount: a.trackCount,
+    genre: a.genre,
+  }
+}
+
+export function normalizeArtist(a) {
+  if (!a) return null
+  const coverUri = a.cover?.uri || a.ogImage || ''
+  return {
+    id: a.id,
+    name: a.name || 'Артист',
+    cover: coverUrl(coverUri, 300),
+    coverSmall: coverUrl(coverUri, 200),
+    genres: a.genres || [],
+    counts: a.counts || {},
+    likesCount: a.likesCount,
+    available: a.available !== false,
+  }
+}
+
+export const audioSrc = (trackId) => `${BASE}/audio/${encodeURIComponent(trackId)}`
