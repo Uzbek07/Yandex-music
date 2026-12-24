@@ -135,3 +135,18 @@ export function normalizeArtist(a) {
 }
 
 export const audioSrc = (trackId) => `${BASE}/audio/${encodeURIComponent(trackId)}`
+export async function getTrackLyrics(trackId) {
+  try {
+    const res = await ym.get(`/tracks/${trackId}/lyrics`)
+    const data = res?.result || res
+    return data?.fullText || data?.lyric || data?.text || 'Текст песни недоступен'
+  } catch {
+    try {
+      const sup = await ym.get(`/tracks/${trackId}/supplement`)
+      const l = sup?.result?.lyrics || sup?.lyrics
+      return l?.fullText || l?.lyric || 'Текст песни недоступен'
+    } catch {
+      return 'Текст песни недоступен'
+    }
+  }
+}
