@@ -137,10 +137,17 @@ export function PlayerProvider({ children }) {
   const currentRef = useRef(current); currentRef.current = current
   volumeRef.current = volume
   const retryRef = useRef({ trackId: null, count: 0 })
-  const errorSkipCountRef = useRef(0)
   const restoreAppliedRef = useRef(false)
   const playIndexRef = useRef(null)
   const playListRef = useRef(null)
+  const startTimeoutRef = useRef(null)
+
+  const clearStartTimeout = useCallback(() => {
+    if (startTimeoutRef.current) {
+      clearTimeout(startTimeoutRef.current)
+      startTimeoutRef.current = null
+    }
+  }, [])
 
   // ???? ???????? ????????? ?????? ? ?????? ????? ?????? ?????? (????? "???????").
   const ensureFx = useCallback((force = false) => {
@@ -235,6 +242,7 @@ export function PlayerProvider({ children }) {
     const a = audioRef.current
     if (!a) return
     retryRef.current = { trackId: String(t.id), count: 0 }
+    clearStartTimeout()
     setIsBuffering(true)
     setIndex(i); indexRef.current = i
     setCurrent(t); currentRef.current = t
@@ -253,7 +261,20 @@ export function PlayerProvider({ children }) {
     document.title = `${t.title} ? ${t.artistText} | ??? ??????`
     preloadNext(q, i)
     persistState()
-  }, [ensureFx, preloadNext, persistState, applyVolumeToOutput])
+
+    // If track doesn't start within 10 seconds, stop waiting (no auto-skip).
+    startTimeoutRef.current = setTimeout(() => {
+      const aa = audioRef.current
+      if (!aa) return
+      if (String(currentRef.current?.id) !== String(t.id)) return
+      if (!aa.paused && !aa.seeking) return
+      // still not playing/buffering start stalled
+      try { aa.pause() } catch {}
+      setIsBuffering(false)
+      setIsPlaying(false)
+      window.dispatchEvent(new CustomEvent('ym-toast', { detail: { msg: '???? ?? ?????????? ?? 10 ??????. ??????? play, ????? ??????????? ??? ???.', kind: 'error' } }))
+    }, 10000)
+  }, [ensureFx, preloadNext, persistState, applyVolumeToOutput, clearStartTimeout])
   playIndexRef.current = playIndex
 
   const playList = useCallback((list, startIndex=0, doShuffle=false) => {
@@ -308,7 +329,7 @@ export function PlayerProvider({ children }) {
     const onDur = () => setDuration(a.duration || 0)
     const onPlay = () => {
       setIsPlaying(true); setIsBuffering(false)
-      errorSkipCountRef.current = 0
+      clearStartTimeout()
       if ('mediaSession' in navigator) {
         try { navigator.mediaSession.playbackState = 'playing' } catch {}
       }
@@ -321,7 +342,7 @@ export function PlayerProvider({ children }) {
     }
     const onWaiting = () => setIsBuffering(true)
     const onCanPlay = () => setIsBuffering(false)
-    const onPlayingEv = () => { setIsBuffering(false); errorSkipCountRef.current = 0 }
+    const onPlayingEv = () => { setIsBuffering(false); clearStartTimeout() }
     const onError = () => {
       const aa = audioRef.current
       const mediaErr = aa?.error
@@ -330,7 +351,7 @@ export function PlayerProvider({ children }) {
 
       const cur = currentRef.current
       const id = cur?.id != null ? String(cur.id) : null
-      if (!id) { setIsBuffering(false); setIsPlaying(false); return }
+      if (!id) { setIsBuffering(false); setIsPlaying(false); clearStartTimeout(); return }
       if (retryRef.current.trackId !== id) retryRef.current = { trackId: id, count: 0 }
       if (retryRef.current.count < 1) {
         retryRef.current.count += 1
@@ -341,25 +362,14 @@ export function PlayerProvider({ children }) {
           try { a2.load() } catch {}
           const p = a2.play()
           if (p && typeof p.catch === 'function') p.catch(() => {})
-        }, 700)
+        }, 800)
         return
       }
 
+      clearStartTimeout()
       setIsBuffering(false)
       setIsPlaying(false)
-
-      const q = queueRef.current; const i = indexRef.current
-      if (q.length > 1 && errorSkipCountRef.current < 2) {
-        errorSkipCountRef.current += 1
-        let n = i + 1
-        if (shuffleRef.current && q.length > 1) { let cand=i; let guard=0; while(cand===i && guard++<20) cand=Math.floor(Math.random()*q.length); n=cand }
-        if (n < q.length) {
-          window.dispatchEvent(new CustomEvent('ym-toast', { detail: { msg: '?? ??????? ????????????? ????, ?????????? ??????????', kind: 'error' } }))
-          playIndexRef.current?.(n, q)
-          return
-        }
-      }
-      window.dispatchEvent(new CustomEvent('ym-toast', { detail: { msg: '?? ??????? ????????????? ????. ????????? ????????/??????????? ? ?????????? ??? ???.', kind: 'error' } }))
+      window.dispatchEvent(new CustomEvent('ym-toast', { detail: { msg: '?? ??????? ????????????? ????. ?????????? ??? ??? (??? ????????? ????????/???? ? ???????).', kind: 'error' } }))
     }
     const onEnd = () => {
       if (repeatRef.current) { a.currentTime = 0; a.play().catch(()=>{}); return }
@@ -390,6 +400,7 @@ export function PlayerProvider({ children }) {
 
     return () => {
       try { persistState() } catch {}
+      clearStartTimeout()
       a.pause(); a.src=''
       a.removeEventListener('timeupdate', onTime)
       a.removeEventListener('loadedmetadata', onDur)
