@@ -423,3 +423,64 @@ ul { list-style: none; margin: 0; padding: 0; }
   .hero-info h1 { font-size: 30px; }
   .track-table th:nth-child(4), .track-table td:nth-child(4) { display: none; }
 }
+
+/* Full Screen Player & Lyrics Overlay */
+.fs-player-overlay {
+  position: fixed; inset: 0; z-index: 9999;
+  display: flex; flex-direction: column;
+  background: var(--bg); overflow: hidden;
+  animation: fsFadeIn .2s ease;
+}
+@keyframes fsFadeIn { from { opacity: 0; transform: translateY(20px); } to { opacity: 1; transform: translateY(0); } }
+.fs-backdrop {
+  position: absolute; inset: -30px;
+  background-size: cover; background-position: center;
+  filter: blur(50px) brightness(0.35); opacity: 0.7; z-index: 0;
+}
+.fs-content {
+  position: relative; z-index: 1; display: flex; flex-direction: column;
+  height: 100dvh; max-width: 680px; margin: 0 auto; width: 100%; padding: 16px 20px;
+  box-sizing: border-box; overflow-y: auto;
+}
+.fs-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; flex-shrink: 0; }
+.fs-tabs { display: flex; gap: 8px; background: rgba(255,255,255,0.08); padding: 4px; border-radius: 12px; backdrop-filter: blur(10px); }
+.fs-tab {
+  padding: 8px 16px; border-radius: 9px; font-size: 13px; font-weight: 600; color: var(--text-2);
+  display: flex; align-items: center; gap: 6px; transition: all .15s;
+}
+.fs-tab.is-active { background: var(--surface); color: var(--text); box-shadow: var(--shadow-sm); }
+.fs-close { width: 40px; height: 40px; border-radius: 50%; background: rgba(255,255,255,0.08); display: grid; place-items: center; color: var(--text); flex-shrink: 0; }
+.fs-body { flex: 1; display: flex; flex-direction: column; justify-content: center; overflow: hidden; margin: 8px 0; min-height: 0; }
+.fs-cover-pane { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 16px; justify-content: center; height: 100%; }
+.fs-cover-art { width: min(280px, 68vw); height: min(280px, 68vw); max-height: 45vh; border-radius: 20px; overflow: hidden; box-shadow: 0 15px 40px rgba(0,0,0,0.5); flex-shrink: 0; }
+.fs-cover-art img { width: 100%; height: 100%; object-fit: cover; }
+.fs-meta-row { width: 100%; display: flex; align-items: center; justify-content: space-between; max-width: 360px; flex-shrink: 0; }
+.fs-info { text-align: left; min-width: 0; }
+.fs-title { font-size: 18px; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 4px; }
+.fs-artist { font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.fs-lyrics-pane { display: flex; flex-direction: column; height: 100%; text-align: center; }
+.fs-lyrics-title { font-size: 13px; font-weight: 700; color: var(--muted); margin-bottom: 8px; flex-shrink: 0; }
+.fs-lyrics-box { flex: 1; overflow-y: auto; padding: 12px; border-radius: 16px; background: rgba(0,0,0,0.25); backdrop-filter: blur(10px); }
+.fs-lyrics-text { font-family: inherit; font-size: 15px; line-height: 1.7; white-space: pre-wrap; color: var(--text); text-align: center; margin: 0; }
+
+.fs-footer { display: flex; flex-direction: column; gap: 12px; padding-bottom: 12px; flex-shrink: 0; }
+.fs-fx-row { display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; }
+.fs-progress-row { display: flex; align-items: center; gap: 10px; width: 100%; }
+.fs-controls { display: flex; align-items: center; justify-content: center; gap: 18px; }
+.fs-play { width: 52px; height: 52px; }
+
+.player-left { position: relative; }
+.cover-expand-overlay {
+  position: absolute; inset: 0; background: rgba(0,0,0,0.4);
+  display: grid; place-items: center; color: #fff; opacity: 0; transition: opacity .15s;
+}
+.player-left:hover .cover-expand-overlay { opacity: 1; }
+
+@media (max-width: 700px) {
+  .player-bar { grid-template-columns: 1fr auto; grid-template-rows: auto; align-items: center; }
+  .player-center { display: none; }
+  .player-right { display: none; }
+  .player-left { flex: 1; cursor: pointer; }
+  .cover-expand-overlay { opacity: 1; background: transparent; justify-content: flex-end; padding-right: 6px; color: var(--muted); }
+}
