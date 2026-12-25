@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState, useCallback } from 'react'
-import { authApi, ym, normalizeTrack, audioSrc } from './api'
+import { authApi, ym, normalizeTrack, audioSrc, prefetchTrackDirect } from './api'
 import { createAudioFx, FX_MODES } from './audioFx'
 
 const AuthCtx = createContext(null)
@@ -16,6 +16,14 @@ export function ToastProvider({ children }) {
     setToast({ msg, kind, id: Date.now() })
     setTimeout(() => setToast(t => (t && t.msg === msg ? null : t)), 2600)
   }, [])
+  useEffect(() => {
+    const onToast = (e) => {
+      const d = e?.detail || {}
+      if (d.msg) show(d.msg, d.kind || 'info')
+    }
+    window.addEventListener('ym-toast', onToast)
+    return () => window.removeEventListener('ym-toast', onToast)
+  }, [show])
   return <ToastCtx.Provider value={{ show }}>
     {children}
     {toast && <div className={`toast ${toast.kind==='error'?'toast-error':''}`}>{toast.msg}</div>}
@@ -45,6 +53,12 @@ export function AuthProvider({ children }) {
     if (status === 'authed' && account?.uid) window.__YM_UID__ = account.uid
   }, [status, account])
 
+  useEffect(() => {
+    const onExp = () => { setAccount(null); setStatus('guest') }
+    window.addEventListener('ym-auth-expired', onExp)
+    return () => window.removeEventListener('ym-auth-expired', onExp)
+  }, [])
+
   const logout = async () => {
     await authApi.logout()
     setAccount(null); setStatus('guest')
@@ -61,7 +75,25 @@ function fmtTime(sec) {
   return `${m}:${String(s).padStart(2,'0')}`
 }
 
-// Перемешивание массива (Fisher-Yates) для того, чтобы порядок треков был каждый раз случайным
+const PLAYER_STATE_KEY = 'ym-player-state-v1'
+
+function loadPlayerState() {
+  try {
+    const raw = localStorage.getItem(PLAYER_STATE_KEY)
+    if (!raw) return null
+    const s = JSON.parse(raw)
+    if (!s || typeof s !== 'object') return null
+    return s
+  } catch {
+    return null
+  }
+}
+
+function savePlayerState(state) {
+  try { localStorage.setItem(PLAYER_STATE_KEY, JSON.stringify(state)) } catch {}
+}
+
+// ????????????? ??????? (Fisher-Yates) ??? ????, ????? ??????? ?????? ??? ?????? ??? ?????????
 function shuffleArray(arr) {
   const copy = [...arr]
   for (let i = copy.length - 1; i > 0; i--) {
@@ -74,23 +106,27 @@ function shuffleArray(arr) {
 export function PlayerProvider({ children }) {
   const audioRef = useRef(null)
   const fxRef = useRef(null)
+  const savedRef = useRef(loadPlayerState())
   const [fxMode, setFxModeState] = useState(() => {
-    const v = localStorage.getItem('ym-fx')
-    return FX_MODES.some(m => m.id === v) ? v : 'hall'
+    const v = savedRef.current?.fxMode || localStorage.getItem('ym-fx')
+    return FX_MODES.some(m => m.id === v) ? v : 'off'
   })
   const fxModeRef = useRef(fxMode); fxModeRef.current = fxMode
   const volumeRef = useRef(0.9)
-  const [current, setCurrent] = useState(null)
-  const [queue, setQueue] = useState([])
-  const [index, setIndex] = useState(-1)
+  const [current, setCurrent] = useState(() => savedRef.current?.current || null)
+  const [queue, setQueue] = useState(() => Array.isArray(savedRef.current?.queue) ? savedRef.current.queue : [])
+  const [index, setIndex] = useState(() => Number.isInteger(savedRef.current?.index) ? savedRef.current.index : -1)
   const [isPlaying, setIsPlaying] = useState(false)
-  const [progress, setProgress] = useState(0)
-  const [duration, setDuration] = useState(0)
+  const [isBuffering, setIsBuffering] = useState(false)
+  const [progress, setProgress] = useState(() => Number(savedRef.current?.progress) || 0)
+  const [duration, setDuration] = useState(() => Number(savedRef.current?.duration) || 0)
   const [volume, setVolume] = useState(() => {
+    const sv = Number(savedRef.current?.volume)
+    if (isFinite(sv)) return Math.min(1, Math.max(0, sv))
     const v = parseFloat(localStorage.getItem('ym-volume')); return isFinite(v) ? Math.min(1, Math.max(0, v)) : 0.9
   })
-  const [shuffle, setShuffle] = useState(false)
-  const [repeat, setRepeat] = useState(false)
+  const [shuffle, setShuffle] = useState(() => !!savedRef.current?.shuffle)
+  const [repeat, setRepeat] = useState(() => !!savedRef.current?.repeat)
   const [likedIds, setLikedIds] = useState(() => {
     try { return new Set(JSON.parse(localStorage.getItem('ym-liked-ids')||'[]')) } catch { return new Set() }
   })
@@ -100,11 +136,16 @@ export function PlayerProvider({ children }) {
   const repeatRef = useRef(repeat); repeatRef.current = repeat
   const currentRef = useRef(current); currentRef.current = current
   volumeRef.current = volume
+  const retryRef = useRef({ trackId: null, count: 0 })
+  const restoreAppliedRef = useRef(false)
+  const playIndexRef = useRef(null)
+  const playListRef = useRef(null)
 
-  // Граф эффектов создаётся лениво, в первом действии пользователя (иначе браузер блокирует AudioContext).
-  const ensureFx = useCallback(() => {
+  // ???? ???????? ????????? ?????? ? ?????? ????? ?????? ?????? (????? "???????").
+  const ensureFx = useCallback((force = false) => {
     const a = audioRef.current
     if (!a) return null
+    if (!force && fxModeRef.current === 'off') return null
     if (fxRef.current) return fxRef.current
     try {
       const fx = createAudioFx(a)
@@ -120,57 +161,71 @@ export function PlayerProvider({ children }) {
     }
   }, [])
 
+  const applyVolumeToOutput = useCallback(() => {
+    const a = audioRef.current
+    if (!a) return
+    if (fxRef.current) { fxRef.current.setVolume(volumeRef.current); a.volume = 1 }
+    else a.volume = volumeRef.current
+  }, [])
+
   const setFxMode = useCallback((mode) => {
     const v = FX_MODES.some(m => m.id === mode) ? mode : 'off'
     setFxModeState(v); fxModeRef.current = v
     try { localStorage.setItem('ym-fx', v) } catch {}
-    const fx = ensureFx()
-    if (fx) { fx.setMode(v); fx.resume(); audioRef.current.volume = 1 }
-  }, [ensureFx])
-
-  useEffect(() => {
-    const a = new Audio()
-    a.preload = 'metadata'
-    a.volume = volume
-    audioRef.current = a
-    const onTime = () => setProgress(a.currentTime || 0)
-    const onDur = () => setDuration(a.duration || 0)
-    const onPlay = () => setIsPlaying(true)
-    const onPause = () => setIsPlaying(false)
-    const onEnd = () => {
-      if (repeatRef.current) { a.currentTime = 0; a.play().catch(()=>{}); return }
-      const q = queueRef.current; const i = indexRef.current
-      if (!q.length) { setIsPlaying(false); return }
-      // Выбираем следующий неигранный трек из истории/очереди
-      let next = i + 1
-      if (shuffleRef.current && q.length > 1) {
-        let n = i; let guard=0; while(n===i && guard++<20) n = Math.floor(Math.random()*q.length); next = n
-      }
-      if (next < q.length) playIndex(next, q)
-      else {
-        // Если очередь закончилась — перемешиваем плейлист заново и играем с начала, исключив текущий трек
-        const reshuffled = shuffleArray(q)
-        playList(reshuffled, 0)
-      }
+    if (v === 'off') {
+      if (fxRef.current) { fxRef.current.setMode('off'); fxRef.current.setVolume(volumeRef.current) }
+      applyVolumeToOutput()
+      return
     }
-    a.addEventListener('timeupdate', onTime)
-    a.addEventListener('loadedmetadata', onDur)
-    a.addEventListener('durationchange', onDur)
-    a.addEventListener('play', onPlay)
-    a.addEventListener('pause', onPause)
-    a.addEventListener('ended', onEnd)
-    return () => { a.pause(); a.src=''; a.removeEventListener('timeupdate', onTime); a.removeEventListener('loadedmetadata', onDur); a.removeEventListener('durationchange', onDur); a.removeEventListener('play', onPlay); a.removeEventListener('pause', onPause); a.removeEventListener('ended', onEnd) }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+    const fx = ensureFx(true)
+    if (fx) { fx.setMode(v); fx.resume(); if (audioRef.current) audioRef.current.volume = 1; fx.setVolume(volumeRef.current) }
+  }, [ensureFx, applyVolumeToOutput])
 
-  useEffect(() => {
-    if (audioRef.current) {
-      if (fxRef.current) { fxRef.current.setVolume(volume); audioRef.current.volume = 1 }
-      else audioRef.current.volume = volume
-    }
-    localStorage.setItem('ym-volume', String(volume))
-  }, [volume])
+  const persistState = useCallback(() => {
+    const q = queueRef.current || []
+    const a = audioRef.current
+    savePlayerState({
+      queue: q.slice(0, 400),
+      index: indexRef.current,
+      current: currentRef.current,
+      progress: a?.currentTime || 0,
+      duration: a?.duration || duration || 0,
+      volume: volumeRef.current,
+      shuffle: shuffleRef.current,
+      repeat: repeatRef.current,
+      fxMode: fxModeRef.current,
+      savedAt: Date.now(),
+    })
+  }, [duration])
+
   const persistLiked = (set) => { try { localStorage.setItem('ym-liked-ids', JSON.stringify([...set])) } catch {} }
+
+  const preloadNext = useCallback((q, currentIndex) => {
+    if (!q || !q.length) return
+    const indices = []
+    if (shuffleRef.current && q.length > 1) {
+      const used = new Set([currentIndex])
+      while (indices.length < 2 && used.size < q.length) {
+        let cand = currentIndex; let guard = 0
+        while (used.has(cand) && guard++ < 30) cand = Math.floor(Math.random() * q.length)
+        if (used.has(cand)) break
+        used.add(cand); indices.push(cand)
+      }
+    } else {
+      for (let step = 1; step <= 2; step++) {
+        let ni = currentIndex + step
+        if (ni >= q.length) {
+          if (repeatRef.current && q.length) ni = ni % q.length
+          else break
+        }
+        if (!indices.includes(ni)) indices.push(ni)
+      }
+    }
+    for (const idx of indices) {
+      const t = q[idx]
+      if (t?.id) prefetchTrackDirect(t.id)
+    }
+  }, [])
 
   const playIndex = useCallback((i, qOverride) => {
     const q = qOverride || queueRef.current
@@ -178,27 +233,37 @@ export function PlayerProvider({ children }) {
     if (!t) return
     const a = audioRef.current
     if (!a) return
+    retryRef.current = { trackId: String(t.id), count: 0 }
+    setIsBuffering(true)
     setIndex(i); indexRef.current = i
     setCurrent(t); currentRef.current = t
     setProgress(0); setDuration(Number(t.duration) || 0)
-    const fx = ensureFx()
-    if (fx) fx.resume()
+    if (fxModeRef.current !== 'off') {
+      const fx = ensureFx(true)
+      if (fx) fx.resume()
+    } else {
+      applyVolumeToOutput()
+    }
+    prefetchTrackDirect(t.id)
     a.src = audioSrc(t.id)
+    a.load()
     const p = a.play()
     if (p && typeof p.catch === 'function') p.catch((err) => console.warn('Audio play failed', err))
-    document.title = `${t.title} — ${t.artistText} | Моя Музыка`
-  }, [ensureFx])
+    document.title = `${t.title} ? ${t.artistText} | ??? ??????`
+    preloadNext(q, i)
+    persistState()
+  }, [ensureFx, preloadNext, persistState, applyVolumeToOutput])
+  playIndexRef.current = playIndex
 
   const playList = useCallback((list, startIndex=0, doShuffle=false) => {
     let filtered = (list || []).filter(t => t && t.id && t.available !== false)
     if (filtered.length === 0) return
-    if (doShuffle) {
-      filtered = shuffleArray(filtered)
-    }
+    if (doShuffle) filtered = shuffleArray(filtered)
     setQueue(filtered); queueRef.current = filtered
     const idx = Math.min(Math.max(0, startIndex), filtered.length-1)
     playIndex(idx, filtered)
   }, [playIndex])
+  playListRef.current = playList
 
   const playTrack = useCallback((track, list) => {
     if (list && list.length) {
@@ -217,11 +282,154 @@ export function PlayerProvider({ children }) {
   const togglePlay = useCallback(() => {
     const a = audioRef.current; if (!a) return
     if (a.paused) {
-      const fx = ensureFx()
-      if (fx) fx.resume()
-      a.play().catch(()=>{})
-    } else a.pause()
+      if (fxModeRef.current !== 'off') {
+        const fx = ensureFx(true)
+        if (fx) fx.resume()
+      }
+      const p = a.play()
+      if (p && typeof p.catch === 'function') p.catch((err) => console.warn('Audio play failed', err))
+    } else {
+      a.pause()
+    }
   }, [ensureFx])
+
+  useEffect(() => {
+    const a = new Audio()
+    a.preload = 'auto'
+    a.crossOrigin = 'anonymous'
+    a.volume = volume
+    audioRef.current = a
+
+    const onTime = () => setProgress(a.currentTime || 0)
+    const onDur = () => setDuration(a.duration || 0)
+    const onPlay = () => {
+      setIsPlaying(true); setIsBuffering(false)
+      if ('mediaSession' in navigator) {
+        try { navigator.mediaSession.playbackState = 'playing' } catch {}
+      }
+    }
+    const onPause = () => {
+      setIsPlaying(false)
+      if ('mediaSession' in navigator) {
+        try { navigator.mediaSession.playbackState = 'paused' } catch {}
+      }
+    }
+    const onWaiting = () => setIsBuffering(true)
+    const onCanPlay = () => setIsBuffering(false)
+    const onPlayingEv = () => setIsBuffering(false)
+    const onError = () => {
+      const cur = currentRef.current
+      const id = cur?.id != null ? String(cur.id) : null
+      if (!id) { setIsBuffering(false); setIsPlaying(false); return }
+      if (retryRef.current.trackId !== id) retryRef.current = { trackId: id, count: 0 }
+      if (retryRef.current.count < 1) {
+        retryRef.current.count += 1
+        setIsBuffering(true)
+        setTimeout(() => {
+          const aa = audioRef.current
+          if (!aa || String(currentRef.current?.id) !== id) return
+          aa.load()
+          aa.play().catch(() => {})
+        }, 700)
+        return
+      }
+      setIsBuffering(false)
+      setIsPlaying(false)
+      const q = queueRef.current; const i = indexRef.current
+      if (q.length > 1) {
+        let n = i + 1
+        if (shuffleRef.current && q.length > 1) { let cand=i; let guard=0; while(cand===i && guard++<20) cand=Math.floor(Math.random()*q.length); n=cand }
+        if (n < q.length) { playIndexRef.current?.(n, q); return }
+      }
+    }
+    const onEnd = () => {
+      if (repeatRef.current) { a.currentTime = 0; a.play().catch(()=>{}); return }
+      const q = queueRef.current; const i = indexRef.current
+      if (!q.length) { setIsPlaying(false); return }
+      let next = i + 1
+      if (shuffleRef.current && q.length > 1) {
+        let n = i; let guard=0; while(n===i && guard++<20) n = Math.floor(Math.random()*q.length); next = n
+      }
+      if (next < q.length) playIndexRef.current?.(next, q)
+      else {
+        const reshuffled = shuffleArray(q)
+        playListRef.current?.(reshuffled, 0, false)
+      }
+    }
+
+    a.addEventListener('timeupdate', onTime)
+    a.addEventListener('loadedmetadata', onDur)
+    a.addEventListener('durationchange', onDur)
+    a.addEventListener('play', onPlay)
+    a.addEventListener('pause', onPause)
+    a.addEventListener('waiting', onWaiting)
+    a.addEventListener('stalled', onWaiting)
+    a.addEventListener('canplay', onCanPlay)
+    a.addEventListener('playing', onPlayingEv)
+    a.addEventListener('error', onError)
+    a.addEventListener('ended', onEnd)
+
+    return () => {
+      try { persistState() } catch {}
+      a.pause(); a.src=''
+      a.removeEventListener('timeupdate', onTime)
+      a.removeEventListener('loadedmetadata', onDur)
+      a.removeEventListener('durationchange', onDur)
+      a.removeEventListener('play', onPlay)
+      a.removeEventListener('pause', onPause)
+      a.removeEventListener('waiting', onWaiting)
+      a.removeEventListener('stalled', onWaiting)
+      a.removeEventListener('canplay', onCanPlay)
+      a.removeEventListener('playing', onPlayingEv)
+      a.removeEventListener('error', onError)
+      a.removeEventListener('ended', onEnd)
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  useEffect(() => { applyVolumeToOutput(); localStorage.setItem('ym-volume', String(volume)) }, [volume, applyVolumeToOutput])
+
+  // Restore last track (paused) so user can continue quickly.
+  useEffect(() => {
+    const a = audioRef.current
+    if (!a || restoreAppliedRef.current) return
+    const saved = savedRef.current
+    if (!saved?.current?.id) { restoreAppliedRef.current = true; return }
+    const q = Array.isArray(saved.queue) && saved.queue.length ? saved.queue : [saved.current]
+    const idx = Number.isInteger(saved.index) && q[saved.index] ? saved.index : Math.max(0, q.findIndex(t => String(t.id) === String(saved.current.id)))
+    const safeIdx = idx >= 0 ? idx : 0
+    const t = q[safeIdx] || saved.current
+    setQueue(q); queueRef.current = q
+    setIndex(safeIdx); indexRef.current = safeIdx
+    setCurrent(t); currentRef.current = t
+    setDuration(Number(saved.duration) || Number(t?.duration) || 0)
+    a.src = audioSrc(t.id)
+    a.load()
+    const seekTo = Number(saved.progress) || 0
+    const applySeek = () => {
+      if (seekTo > 0 && isFinite(seekTo)) {
+        try { a.currentTime = Math.min(seekTo, Math.max(0, (a.duration || seekTo))) } catch {}
+        setProgress(seekTo)
+      }
+      a.removeEventListener('loadedmetadata', applySeek)
+    }
+    a.addEventListener('loadedmetadata', applySeek)
+    restoreAppliedRef.current = true
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  useEffect(() => {
+    const id = setInterval(() => { if (currentRef.current) persistState() }, 5000)
+    const onVis = () => { if (document.visibilityState === 'hidden') persistState() }
+    const onBeforeUnload = () => persistState()
+    window.addEventListener('beforeunload', onBeforeUnload)
+    document.addEventListener('visibilitychange', onVis)
+    return () => {
+      clearInterval(id)
+      window.removeEventListener('beforeunload', onBeforeUnload)
+      document.removeEventListener('visibilitychange', onVis)
+    }
+  }, [persistState])
 
   const next = useCallback(() => {
     const q = queueRef.current; const i = indexRef.current
@@ -237,7 +445,12 @@ export function PlayerProvider({ children }) {
     if (i > 0) playIndex(i-1); else if (a) a.currentTime = 0
   }, [playIndex])
 
-  const seek = useCallback((sec) => { const a = audioRef.current; if (!a) return; a.currentTime = sec; setProgress(sec) }, [])
+  const seek = useCallback((sec) => {
+    const a = audioRef.current; if (!a) return
+    const nextSec = Math.max(0, Math.min(Number(sec) || 0, isFinite(a.duration) ? a.duration : (Number(sec) || 0)))
+    a.currentTime = nextSec
+    setProgress(nextSec)
+  }, [])
 
   const toggleLike = useCallback(async (track) => {
     if (!track?.id) return false
@@ -258,13 +471,13 @@ export function PlayerProvider({ children }) {
   const isLiked = useCallback((id) => likedIds.has(String(id)), [likedIds])
 
   const value = useMemo(() => ({
-    current, queue, index, isPlaying, progress, duration, volume, shuffle, repeat,
+    current, queue, index, isPlaying, isBuffering, progress, duration, volume, shuffle, repeat,
     fxMode, setFxMode, FX_MODES,
     likedIds, playTrack, playList, togglePlay, next, prev, seek, setVolume,
     setShuffle: (v) => setShuffle(typeof v==='function'?v(shuffleRef.current):v),
     setRepeat: (v) => setRepeat(typeof v==='function'?v(repeatRef.current):v),
     toggleLike, isLiked, fmtTime, audioRef,
-  }), [current, queue, index, isPlaying, progress, duration, volume, shuffle, repeat, fxMode, setFxMode, likedIds, playTrack, playList, togglePlay, next, prev, seek, toggleLike, isLiked])
+  }), [current, queue, index, isPlaying, isBuffering, progress, duration, volume, shuffle, repeat, fxMode, setFxMode, likedIds, playTrack, playList, togglePlay, next, prev, seek, toggleLike, isLiked])
 
   return <PlayerCtx.Provider value={value}>{children}</PlayerCtx.Provider>
 }

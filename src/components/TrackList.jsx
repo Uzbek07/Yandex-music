@@ -2,6 +2,7 @@ import React from 'react'
 import { Play, Pause, Heart, Music2 } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { usePlayer } from '../store.jsx'
+import { prefetchTrackDirect } from '../api.js'
 
 function fmt(sec) {
   if (!isFinite(sec) || sec < 0) return ''
@@ -39,17 +40,26 @@ export default function TrackList({ tracks, loading, error, onRetry, empty, queu
           const active = String(current?.id) === String(t.id)
           const playing = active && isPlaying
           const liked = isLiked(t.id)
-          const onPlay = () => { if (active) togglePlay(); else playTrack(t, list) }
+          const warm = () => { if (t?.id) prefetchTrackDirect(t.id) }
+          const onPlay = () => { warm(); if (active) togglePlay(); else playTrack(t, list) }
           return (
-            <tr key={t.id ?? i} className={`track-row ${active ? 'is-playing' : ''}`} onDoubleClick={onPlay}>
+            <tr
+              key={t.id ?? i}
+              className={`track-row ${active ? 'is-playing' : ''}`}
+              onDoubleClick={onPlay}
+              onMouseEnter={warm}
+              onPointerDown={warm}
+              onTouchStart={warm}
+              onFocusCapture={warm}
+            >
               <td className="num">
                 <span className="idx">{i+1}</span>
-                <button className="play-hov icon-btn" onClick={onPlay} aria-label="Play">
+                <button className="play-hov icon-btn" onClick={onPlay} onMouseEnter={warm} onFocus={warm} aria-label="Play">
                   {playing ? <Pause size={18} /> : <Play size={18} fill="currentColor" />}
                 </button>
               </td>
               <td>
-                <div className="track-cell" onClick={onPlay} style={{cursor:'pointer'}}>
+                <div className="track-cell" onClick={onPlay} onMouseEnter={warm} style={{cursor:'pointer'}}>
                   <div className="track-cover">
                     {t.cover ? <img src={t.cover} alt="" loading="lazy" /> : <Music2 size={18} />}
                   </div>

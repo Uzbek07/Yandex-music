@@ -28,6 +28,9 @@ export async function api(path, { method = 'GET', body, headers = {}, ...rest } 
   try { data = text ? JSON.parse(text) : null } catch { data = text }
   if (!res.ok) {
     const msg = (data && (data.error || data.message || data.detail)) || `Request failed (${res.status})`
+    if (res.status === 401 && typeof window !== 'undefined' && !String(path).startsWith('/auth/')) {
+      try { window.dispatchEvent(new CustomEvent('ym-auth-expired')) } catch {}
+    }
     throw new ApiError(typeof msg === 'string' ? msg : JSON.stringify(msg), { status: res.status, data })
   }
   return data
@@ -135,18 +138,54 @@ export function normalizeArtist(a) {
 }
 
 export const audioSrc = (trackId) => `${BASE}/audio/${encodeURIComponent(trackId)}`
+
+const prefetchedDirect = new Set()
+const prefetchedInflight = new Map()
+
+export async function prefetchTrackDirect(trackId) {
+  if (!trackId) return null
+  const key = String(trackId)
+  if (prefetchedDirect.has(key)) return { cached: true }
+  if (prefetchedInflight.has(key)) return prefetchedInflight.get(key)
+  const p = api(`/track/${encodeURIComponent(trackId)}/direct`, { method: 'GET' })
+    .then((res) => {
+      if (res && !res.error) prefetchedDirect.add(key)
+      return res
+    })
+    .catch(() => null)
+    .finally(() => {
+      prefetchedInflight.delete(key)
+    })
+  prefetchedInflight.set(key, p)
+  return p
+}
+
 export async function getTrackLyrics(trackId) {
+  if (!trackId) return { text: 'Текст песни недоступен', synced: [], hasSync: false }
   try {
-    const res = await ym.get(`/tracks/${trackId}/lyrics`)
-    const data = res?.result || res
-    return data?.fullText || data?.lyric || data?.text || 'Текст песни недоступен'
-  } catch {
-    try {
-      const sup = await ym.get(`/tracks/${trackId}/supplement`)
-      const l = sup?.result?.lyrics || sup?.lyrics
-      return l?.fullText || l?.lyric || 'Текст песни недоступен'
-    } catch {
-      return 'Текст песни недоступен'
+    const res = await api(`/track/${encodeURIComponent(trackId)}/lyrics`)
+    if (typeof res === 'string') {
+      const text = res.trim()
+      return { text: text || 'Текст песни недоступен', synced: [], hasSync: false }
     }
+    const text = String(res?.text || res?.fullLyrics || res?.lyrics || res?.lyric || '').trim()
+    const synced = Array.isArray(res?.synced)
+      ? res.synced
+          .map(x => ({ time: Number(x?.time), text: String(x?.text ?? '') }))
+          .filter(x => Number.isFinite(x.time) && x.time >= 0)
+          .sort((a, b) => a.time - b.time)
+      : []
+    if (text || synced.length) {
+      return {
+        text: text || synced.map(x => x.text).join('\n'),
+        synced,
+        hasSync: !!res?.hasSync && synced.length > 0,
+      }
+    }
+    return { text: 'Текст песни недоступен', synced: [], hasSync: false }
+  } catch (e) {
+    if (e?.status === 404) return { text: 'Текст песни недоступен для этого трека', synced: [], hasSync: false }
+    if (e?.status === 401) return { text: 'Нужно войти в аккаунт, чтобы увидеть текст', synced: [], hasSync: false }
+    return { text: 'Не удалось загрузить текст песни', synced: [], hasSync: false }
   }
 }

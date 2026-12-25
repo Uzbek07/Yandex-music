@@ -1,4 +1,4 @@
-import http from 'node:http';
+﻿import http from 'node:http';
 import https from 'node:https';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -9,28 +9,95 @@ import { exec } from 'node:child_process';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST = path.join(__dirname, 'dist');
 const DATA_DIR = path.join(__dirname, 'data');
-const SESSION_FILE = path.join(DATA_DIR, 'session.json');
+const SESSION_FILE = path.join(DATA_DIR, 'session.json'); // legacy (unused for per-user auth)
 const PORT = Number(process.env.PORT || 8787);
 
 const YM_API = 'https://api.music.yandex.net';
 const OAUTH = 'https://oauth.yandex.ru';
+// Official public client_id/secret used by Yandex Music (device flow) - same as MarshalX/yandex-music-api
 const CLIENT_ID = process.env.YM_CLIENT_ID || '23cabbbdc6cd418abb4b39c32c41195d';
 const CLIENT_SECRET = process.env.YM_CLIENT_SECRET || '53bc75238f0c4d08a118e51fe9203300';
 const DEVICE_NAME = 'MusicDesktop';
 
+// Per-user sessions (in-memory). Each browser gets its own Yandex account session.
+const sessions = new Map(); // sid -> { access_token, refresh_token?, token_type?, saved_at?, account?, pending? }
+const SID_COOKIE = 'ym_sid';
+const SID_MAX_AGE = 60 * 60 * 24 * 365 * 5; // 5 years
+
 function ensureData() { fs.mkdirSync(DATA_DIR, { recursive: true }); }
-function readSession() {
-  try {
-    const s = JSON.parse(fs.readFileSync(SESSION_FILE, 'utf-8'));
-    if (s?.access_token) return s;
-  } catch {}
-  if (process.env.YM_ACCESS_TOKEN) {
-    return { access_token: process.env.YM_ACCESS_TOKEN, token_type: 'env' };
+
+function parseCookies(req) {
+  const out = {};
+  const raw = req.headers?.cookie;
+  if (!raw) return out;
+  for (const part of raw.split(';')) {
+    const i = part.indexOf('=');
+    if (i < 0) continue;
+    const k = part.slice(0, i).trim();
+    const v = part.slice(i + 1).trim();
+    if (k) out[k] = decodeURIComponent(v);
   }
+  return out;
+}
+
+function getSid(req) {
+  const cookies = parseCookies(req);
+  const sid = cookies[SID_COOKIE];
+  if (sid && sessions.has(sid)) return sid;
+  // allow unknown-but-valid sid (will be created on write) so cookie can be reused
+  if (sid && /^[a-zA-Z0-9_-]{16,128}$/.test(sid)) return sid;
   return null;
 }
-function writeSession(s) { ensureData(); fs.writeFileSync(SESSION_FILE, JSON.stringify(s, null, 2), 'utf-8'); }
-function clearSession() { try { fs.unlinkSync(SESSION_FILE); } catch {} }
+
+function setSidCookie(res, sid) {
+  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+  res.setHeader('Set-Cookie', `${SID_COOKIE}=${encodeURIComponent(sid)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SID_MAX_AGE}${secure}`);
+}
+
+function clearSidCookie(res) {
+  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+  res.setHeader('Set-Cookie', `${SID_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure}`);
+}
+
+function ensureSid(req, res) {
+  let sid = getSid(req);
+  if (sid) {
+    if (!sessions.has(sid)) sessions.set(sid, {});
+    setSidCookie(res, sid);
+    return sid;
+  }
+  sid = crypto.randomBytes(24).toString('base64url');
+  sessions.set(sid, {});
+  setSidCookie(res, sid);
+  return sid;
+}
+
+function readSession(req) {
+  const sid = getSid(req);
+  if (sid) {
+    const s = sessions.get(sid);
+    if (s?.access_token) return s;
+    // Env token fallback (single-user/local override) only when no personal session
+    if (process.env.YM_ACCESS_TOKEN) return { access_token: process.env.YM_ACCESS_TOKEN, token_type: 'env' };
+    return s || null;
+  }
+  if (process.env.YM_ACCESS_TOKEN) return { access_token: process.env.YM_ACCESS_TOKEN, token_type: 'env' };
+  return null;
+}
+
+function writeSession(req, res, patch) {
+  const sid = ensureSid(req, res);
+  const prev = sessions.get(sid) || {};
+  const next = { ...prev, ...patch };
+  sessions.set(sid, next);
+  return next;
+}
+
+function clearSession(req, res) {
+  const sid = getSid(req);
+  if (sid) sessions.delete(sid);
+  clearSidCookie(res);
+}
 
 function send(res, status, body, headers = {}) {
   const buf = Buffer.isBuffer(body) ? body : (typeof body === 'string' ? Buffer.from(body) : Buffer.from(JSON.stringify(body)));
@@ -47,7 +114,7 @@ function readBody(req) {
   });
 }
 
-function requestUrl(urlStr, { method='GET', headers={}, body=null, redirect=true } = {}) {
+function requestUrl(urlStr, { method='GET', headers={}, body=null, redirect=true, timeoutMs=15000 } = {}) {
   return new Promise((resolve, reject) => {
     const u = new URL(urlStr);
     const lib = u.protocol === 'https:' ? https : http;
@@ -62,7 +129,7 @@ function requestUrl(urlStr, { method='GET', headers={}, body=null, redirect=true
       if (redirect && [301,302,303,307,308].includes(resp.statusCode) && resp.headers.location) {
         const next = new URL(resp.headers.location, urlStr).toString();
         resp.resume();
-        requestUrl(next, { method: method === '303' ? 'GET' : method, headers, body: method === '303' ? null : body, redirect: true }).then(resolve, reject);
+        requestUrl(next, { method: method === '303' ? 'GET' : method, headers, body: method === '303' ? null : body, redirect: true, timeoutMs }).then(resolve, reject);
         return;
       }
       const chunks = [];
@@ -70,14 +137,14 @@ function requestUrl(urlStr, { method='GET', headers={}, body=null, redirect=true
       resp.on('end', () => resolve({ status: resp.statusCode, headers: resp.headers, body: Buffer.concat(chunks) }));
     });
     r.on('error', reject);
+    r.setTimeout(timeoutMs, () => r.destroy(new Error(`Request timeout after ${timeoutMs}ms`)));
     if (body) r.write(body);
     r.end();
   });
 }
 
-async function ymFetch(apiPath, { method='GET', query=null, body=null, token=null } = {}) {
-  const s = readSession();
-  const tok = token || s?.access_token;
+async function ymFetch(apiPath, { method='GET', query=null, body=null, token=null, session=null } = {}) {
+  const tok = token || session?.access_token;
   const url = new URL(apiPath, YM_API);
   if (query) for (const [k,v] of Object.entries(query)) { if (v !== undefined && v !== null && v !== '') url.searchParams.set(k, String(v)); }
   const headers = { 'Accept': 'application/json' };
@@ -98,14 +165,33 @@ function parseXmlTag(xml, tag) {
   return m ? m[1] : null;
 }
 
-async function getDirectLink(trackId) {
-  const info = await ymFetch(`/tracks/${encodeURIComponent(trackId)}/download-info`);
+const directLinkCache = new Map(); // trackId -> { url, codec, bitrate, expiresAt }
+const directLinkInflight = new Map(); // trackId -> Promise
+const DIRECT_LINK_TTL_MS = 20 * 60 * 1000;
+
+function getCachedDirectLink(trackId) {
+  const key = String(trackId);
+  const hit = directLinkCache.get(key);
+  if (hit && hit.expiresAt > Date.now()) return hit;
+  if (hit) directLinkCache.delete(key);
+  return null;
+}
+
+function setCachedDirectLink(trackId, value) {
+  directLinkCache.set(String(trackId), { ...value, expiresAt: Date.now() + DIRECT_LINK_TTL_MS });
+}
+
+async function resolveDirectLink(trackId, session = null) {
+  const info = await ymFetch(`/tracks/${encodeURIComponent(trackId)}/download-info`, { session });
   if (info.status !== 200) return { error: info.data, status: info.status };
   const list = info.data?.result || [];
+  // prefer mp3 high bitrate
   const sorted = [...list].sort((a,b) => (b.bitrateInKbps||0) - (a.bitrateInKbps||0));
   const chosen = sorted.find(x => x.codec === 'mp3') || sorted[0];
   if (!chosen?.downloadInfoUrl) return { error: 'No downloadInfoUrl', status: 404 };
-  let xmlResp = await requestUrl(chosen.downloadInfoUrl + (chosen.downloadInfoUrl.includes('?') ? '&' : '?') + 'format=json');
+
+  // downloadInfoUrl may require auth header sometimes; try both
+  let xmlResp = await requestUrl(chosen.downloadInfoUrl + (chosen.downloadInfoUrl.includes('?') ? '&' : '?') + 'format=json', { timeoutMs: 10000 });
   let xml = xmlResp.body.toString('utf-8');
   let host, pathp, ts, s;
   try {
@@ -115,9 +201,127 @@ async function getDirectLink(trackId) {
     host = parseXmlTag(xml,'host'); pathp = parseXmlTag(xml,'path'); ts = parseXmlTag(xml,'ts'); s = parseXmlTag(xml,'s');
   }
   if (!host || !pathp || !ts || !s) return { error: 'Bad download info', status: 502, raw: xml.slice(0,300) };
+
   const sign = crypto.createHash('md5').update('XGRlBW9FXlekgbPrRHuSiA' + pathp.slice(1) + s).digest('hex');
   const direct = `https://${host}/get-mp3/${sign}/${ts}${pathp}`;
-  return { url: direct, codec: chosen.codec, bitrate: chosen.bitrateInKbps };
+  const result = { url: direct, codec: chosen.codec, bitrate: chosen.bitrateInKbps };
+  setCachedDirectLink(trackId, result);
+  return result;
+}
+
+async function getDirectLink(trackId, { force = false, session = null } = {}) {
+  const key = String(trackId);
+  if (!force) {
+    const cached = getCachedDirectLink(key);
+    if (cached) return { url: cached.url, codec: cached.codec, bitrate: cached.bitrate, cached: true };
+  }
+
+  if (!force && directLinkInflight.has(key)) return directLinkInflight.get(key);
+  const p = (async () => {
+    try {
+      return await resolveDirectLink(key, session);
+    } finally {
+      directLinkInflight.delete(key);
+    }
+  })();
+  directLinkInflight.set(key, p);
+  return p;
+}
+
+function parseLrc(lrc) {
+  const lines = [];
+  for (const raw of String(lrc).split(/\r?\n/)) {
+    const tags = [...raw.matchAll(/\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]/g)];
+    if (!tags.length) continue;
+    const text = raw.replace(/\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]/g, '').trim();
+    for (const m of tags) {
+      const min = Number(m[1]);
+      const sec = Number(m[2]);
+      const frac = m[3] ? Number(String(m[3]).padEnd(3, '0').slice(0, 3)) : 0;
+      const time = min * 60 + sec + frac / 1000;
+      if (Number.isFinite(time)) lines.push({ time, text });
+    }
+  }
+  lines.sort((a, b) => a.time - b.time);
+  return lines;
+}
+
+async function downloadLyricsText(downloadUrl) {
+  if (!downloadUrl) return '';
+  const dl = await requestUrl(downloadUrl, { timeoutMs: 10000, redirect: true });
+  if (dl.status !== 200) return '';
+  return dl.body.toString('utf-8').replace(/^\uFEFF/, '').trim();
+}
+
+async function getTrackLyrics(trackId, session = null) {
+  const id = encodeURIComponent(String(trackId));
+
+  const fetchLyrics = async (format) => {
+    const r = await ymFetch(`/tracks/${id}/lyrics`, { query: { format }, session });
+    if (r.status !== 200) return { r, data: null, text: '' };
+    const data = r.data?.result || r.data || {};
+    let text = '';
+    if (data.downloadUrl) text = await downloadLyricsText(data.downloadUrl);
+    if (!text) {
+      const direct = data.fullLyrics || data.lyrics || data.text;
+      if (typeof direct === 'string') text = direct.trim();
+    }
+    return { r, data, text };
+  };
+
+  // Prefer LRC (synced), then TEXT.
+  let lrcRes = null;
+  try { lrcRes = await fetchLyrics('LRC'); } catch {}
+
+  let textRes = null;
+  try { textRes = await fetchLyrics('TEXT'); } catch {}
+
+  const lrcText = (lrcRes?.text || '').trim();
+  const plainText = (textRes?.text || '').trim();
+
+  // Some tracks return timestamps even in TEXT, or only in LRC.
+  const lrcSynced = lrcText ? parseLrc(lrcText) : [];
+  if (lrcSynced.length) {
+    return {
+      text: lrcSynced.map(x => x.text).join('\n').trim() || lrcText,
+      synced: lrcSynced,
+      hasSync: true,
+      source: 'lyrics-lrc',
+    };
+  }
+
+  const textSynced = plainText ? parseLrc(plainText) : [];
+  if (textSynced.length) {
+    return {
+      text: textSynced.map(x => x.text).join('\n').trim() || plainText,
+      synced: textSynced,
+      hasSync: true,
+      source: 'lyrics-text-lrc',
+    };
+  }
+
+  const finalText = plainText || lrcText;
+  if (finalText) {
+    return { text: finalText, synced: [], hasSync: false, source: 'lyrics-text' };
+  }
+
+  // Fallback: supplement
+  try {
+    const sup = await ymFetch(`/tracks/${id}/supplement`, { session });
+    if (sup.status === 200) {
+      const s = sup.data?.result || sup.data || {};
+      const l = s.lyrics || {};
+      let text = (typeof l === 'string' ? l : (l.fullLyrics || l.text || l.lyrics || '')).trim();
+      if (!text && l.downloadUrl) text = await downloadLyricsText(l.downloadUrl);
+      if (text) {
+        const synced = parseLrc(text);
+        if (synced.length) return { text: synced.map(x => x.text).join('\n').trim() || text, synced, hasSync: true, source: 'supplement-lrc' };
+        return { text, synced: [], hasSync: false, source: 'supplement' };
+      }
+    }
+  } catch {}
+
+  return { error: 'Lyrics not available', status: 404 };
 }
 
 async function proxyAudio(req, res, targetUrl, depth = 0) {
@@ -126,8 +330,10 @@ async function proxyAudio(req, res, targetUrl, depth = 0) {
   const lib = u.protocol === 'https:' ? https : http;
   const headers = {};
   if (req.headers.range) headers['Range'] = req.headers.range;
+  if (req.headers['if-range']) headers['If-Range'] = req.headers['if-range'];
   headers['User-Agent'] = 'Mozilla/5.0';
-  const opts = { method: 'GET', hostname: u.hostname, port: u.port || (u.protocol === 'https:' ? 443 : 80), path: u.pathname + u.search, headers };
+  headers['Accept'] = '*/*';
+  const opts = { method: req.method === 'HEAD' ? 'HEAD' : 'GET', hostname: u.hostname, port: u.port || (u.protocol === 'https:' ? 443 : 80), path: u.pathname + u.search, headers };
   const r = lib.request(opts, (up) => {
     if ([301, 302, 303, 307, 308].includes(up.statusCode) && up.headers.location) {
       const next = new URL(up.headers.location, targetUrl).toString();
@@ -146,9 +352,11 @@ async function proxyAudio(req, res, targetUrl, depth = 0) {
     if (up.headers['content-length']) outHeaders['content-length'] = up.headers['content-length'];
     if (up.headers['content-range']) outHeaders['content-range'] = up.headers['content-range'];
     res.writeHead(up.statusCode || 200, outHeaders);
+    if (req.method === 'HEAD') { up.resume(); res.end(); return; }
     up.pipe(res);
   });
   r.on('error', (e) => { if (!res.headersSent) sendJson(res, 502, { error: e.message }); else res.destroy(); });
+  r.setTimeout(15000, () => r.destroy(new Error('Upstream audio timeout')));
   r.end();
 }
 
@@ -169,30 +377,33 @@ function serveStatic(req, res, urlPath) {
 }
 
 async function handleApi(req, res, url) {
+  // AUTH
   if (req.method === 'POST' && url.pathname === '/api/auth/start') {
+    ensureSid(req, res);
     const deviceId = 'desktop-' + crypto.randomBytes(5).toString('hex');
     const body = new URLSearchParams({ client_id: CLIENT_ID, device_id: deviceId, device_name: DEVICE_NAME }).toString();
     const r = await requestUrl(`${OAUTH}/device/code`, { method:'POST', headers:{'content-type':'application/x-www-form-urlencoded'}, body: Buffer.from(body) });
     const data = JSON.parse(r.body.toString('utf-8'));
     if (r.status !== 200) return sendJson(res, r.status, data);
     const pending = { device_code: data.device_code, user_code: data.user_code, verification_url: data.verification_url || 'https://ya.ru/device', interval: data.interval || 5, expires_in: data.expires_in || 300, started_at: Date.now() };
-    writeSession({ ...(readSession()||{}), pending });
+    writeSession(req, res, { pending });
     return sendJson(res, 200, { user_code: pending.user_code, verification_url: pending.verification_url, interval: pending.interval, expires_in: pending.expires_in });
   }
 
   if (req.method === 'POST' && url.pathname === '/api/auth/poll') {
-    const s = readSession();
+    const s = readSession(req);
     const p = s?.pending;
     if (!p) return sendJson(res, 400, { error: 'No pending auth' });
     const body = new URLSearchParams({ grant_type:'device_code', code: p.device_code, client_id: CLIENT_ID, client_secret: CLIENT_SECRET }).toString();
     const r = await requestUrl(`${OAUTH}/token`, { method:'POST', headers:{'content-type':'application/x-www-form-urlencoded'}, body: Buffer.from(body) });
     const data = JSON.parse(r.body.toString('utf-8'));
     if (data.access_token) {
-      writeSession({ access_token: data.access_token, refresh_token: data.refresh_token || null, expires_in: data.expires_in || null, token_type: data.token_type || 'bearer', saved_at: Date.now() });
+      writeSession(req, res, { access_token: data.access_token, refresh_token: data.refresh_token || null, expires_in: data.expires_in || null, token_type: data.token_type || 'bearer', saved_at: Date.now(), pending: null });
       return sendJson(res, 200, { ok: true });
     }
     if (data.error === 'authorization_pending') return sendJson(res, 202, { status: 'pending' });
-    clearSession();
+    // expired or denied
+    clearSession(req, res);
     return sendJson(res, 400, { error: data.error || 'auth_failed', data });
   }
 
@@ -201,27 +412,30 @@ async function handleApi(req, res, url) {
     let body; try { body = JSON.parse(raw); } catch { body = {}; }
     const token = (body.token || '').trim();
     if (!token) return sendJson(res, 400, { error: 'Token required' });
+    // verify
     const me = await ymFetch('/account/status', { token });
     if (me.status !== 200) return sendJson(res, 401, { error: 'Invalid token', detail: me.data });
-    writeSession({ access_token: token, token_type: 'manual', saved_at: Date.now() });
+    writeSession(req, res, { access_token: token, token_type: 'manual', saved_at: Date.now(), pending: null });
     return sendJson(res, 200, { ok: true, account: me.data?.result?.account || null });
   }
 
   if (req.method === 'POST' && url.pathname === '/api/auth/logout') {
-    clearSession(); return sendJson(res, 200, { ok: true });
+    clearSession(req, res); return sendJson(res, 200, { ok: true });
   }
 
   if (req.method === 'GET' && url.pathname === '/api/auth/status') {
-    const s = readSession();
+    ensureSid(req, res);
+    const s = readSession(req);
     if (!s?.access_token) return sendJson(res, 200, { authorized: false });
-    const me = await ymFetch('/account/status');
+    const me = await ymFetch('/account/status', { session: s });
     if (me.status === 200) return sendJson(res, 200, { authorized: true, account: me.data?.result?.account || null, plus: me.data?.result?.plus || null });
-    if (me.status === 401) { clearSession(); return sendJson(res, 200, { authorized: false, expired: true }); }
+    if (me.status === 401) { clearSession(req, res); return sendJson(res, 200, { authorized: false, expired: true }); }
     return sendJson(res, 200, { authorized: true, account: null, warn: me.status });
   }
 
+  // PROXY to Yandex Music API (GET/POST)
   if (url.pathname.startsWith('/api/ym/')) {
-    const s = readSession();
+    const s = readSession(req);
     if (!s?.access_token) return sendJson(res, 401, { error: 'Not authorized' });
     const ymPath = url.pathname.replace('/api/ym', '');
     const method = req.method.toUpperCase();
@@ -234,34 +448,58 @@ async function handleApi(req, res, url) {
     }
     const q = {};
     for (const [k,v] of url.searchParams.entries()) q[k]=v;
-    const r = await ymFetch(ymPath, { method, query: q, body });
+    const r = await ymFetch(ymPath, { method, query: q, body, session: s });
     return sendJson(res, r.status, r.data);
   }
 
+  // DIRECT LINK for a track
   if (req.method === 'GET' && url.pathname.startsWith('/api/track/')) {
-    const m = url.pathname.match(/^\/api\/track\/(\d+)\/direct$/);
-    if (!m) return sendJson(res, 404, { error: 'Not found' });
-    const s = readSession();
-    if (!s?.access_token) return sendJson(res, 401, { error: 'Not authorized' });
-    try {
-      const r = await getDirectLink(m[1]);
-      if (r.error) return sendJson(res, r.status || 502, r);
-      return sendJson(res, 200, r);
-    } catch (e) {
-      return sendJson(res, 502, { error: e.message });
+    const direct = url.pathname.match(/^\/api\/track\/(\d+)\/direct$/);
+    if (direct) {
+      const s = readSession(req);
+      if (!s?.access_token) return sendJson(res, 401, { error: 'Not authorized' });
+      try {
+        const r = await getDirectLink(direct[1], { session: s });
+        if (r.error) return sendJson(res, r.status || 502, r);
+        return sendJson(res, 200, r);
+      } catch (e) {
+        return sendJson(res, 502, { error: e.message });
+      }
     }
+
+    const lyrics = url.pathname.match(/^\/api\/track\/(\d+)\/lyrics$/);
+    if (lyrics) {
+      const s = readSession(req);
+      if (!s?.access_token) return sendJson(res, 401, { error: 'Not authorized' });
+      try {
+        const r = await getTrackLyrics(lyrics[1], s);
+        if (r.error) return sendJson(res, r.status || 404, r);
+        return sendJson(res, 200, r);
+      } catch (e) {
+        return sendJson(res, 502, { error: e.message });
+      }
+    }
+
+    return sendJson(res, 404, { error: 'Not found' });
   }
 
-  if (req.method === 'GET' && url.pathname.startsWith('/api/audio/')) {
+  // AUDIO PROXY (redirects to resolved direct url, streams bytes)
+  if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname.startsWith('/api/audio/')) {
     const m = url.pathname.match(/^\/api\/audio\/(\d+)$/);
     if (!m) return sendJson(res, 404, { error: 'Not found' });
     const s = readSession();
     if (!s?.access_token) return sendJson(res, 401, { error: 'Not authorized' });
+    const trackId = m[1];
     try {
-      const r = await getDirectLink(m[1]);
+      const r = await getDirectLink(trackId);
       if (r.error || !r.url) return sendJson(res, r.status || 502, r || { error: 'No url' });
       return await proxyAudio(req, res, r.url);
     } catch (e) {
+      // If cached direct URL went stale, retry once with a fresh link.
+      try {
+        const fresh = await getDirectLink(trackId, { force: true, session: s });
+        if (!fresh.error && fresh.url) return await proxyAudio(req, res, fresh.url);
+      } catch {}
       if (!res.headersSent) return sendJson(res, 502, { error: e.message });
       res.destroy(); return;
     }
