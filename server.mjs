@@ -24,6 +24,91 @@ const sessions = new Map(); // sid -> { access_token, refresh_token?, token_type
 const SID_COOKIE = 'ym_sid';
 const SID_MAX_AGE = 60 * 60 * 24 * 365 * 5; // 5 years
 
+// Simple in-memory usage stats (resets on restart/redeploy).
+const stats = {
+  startedAt: Date.now(),
+  totalRequests: 0,
+  apiRequests: 0,
+  audioRequests: 0,
+  authLogins: 0,
+  uniqueSidsTotal: new Set(),
+  uniqueSidsToday: new Set(),
+  uniqueSidsTodayDate: '',
+  lastSeenBySid: new Map(), // sid -> ts
+  ipHitsToday: new Map(), // ip -> count
+  ipHitsTodayDate: '',
+};
+
+function getClientIp(req) {
+  const xf = req.headers['x-forwarded-for'];
+  if (typeof xf === 'string' && xf.trim()) return xf.split(',')[0].trim();
+  const xr = req.headers['x-real-ip'];
+  if (typeof xr === 'string' && xr.trim()) return xr.trim();
+  return req.socket?.remoteAddress || 'unknown';
+}
+
+function rollStatsDay() {
+  const day = new Date().toISOString().slice(0, 10);
+  if (stats.uniqueSidsTodayDate !== day) {
+    stats.uniqueSidsTodayDate = day;
+    stats.uniqueSidsToday = new Set();
+  }
+  if (stats.ipHitsTodayDate !== day) {
+    stats.ipHitsTodayDate = day;
+    stats.ipHitsToday = new Map();
+  }
+}
+
+function trackStats(req, url) {
+  rollStatsDay();
+  stats.totalRequests += 1;
+  if (url.pathname.startsWith('/api/')) stats.apiRequests += 1;
+  if (url.pathname.startsWith('/api/audio/')) stats.audioRequests += 1;
+
+  const ip = getClientIp(req);
+  stats.ipHitsToday.set(ip, (stats.ipHitsToday.get(ip) || 0) + 1);
+
+  const sid = getSid(req);
+  if (sid) {
+    stats.uniqueSidsTotal.add(sid);
+    stats.uniqueSidsToday.add(sid);
+    stats.lastSeenBySid.set(sid, Date.now());
+  }
+}
+
+function getStatsSnapshot() {
+  rollStatsDay();
+  const now = Date.now();
+  const activeWindowMs = 5 * 60 * 1000;
+  let activeSids5m = 0;
+  for (const ts of stats.lastSeenBySid.values()) {
+    if (now - ts <= activeWindowMs) activeSids5m += 1;
+  }
+  let authorizedSessions = 0;
+  for (const s of sessions.values()) {
+    if (s?.access_token) authorizedSessions += 1;
+  }
+  return {
+    ok: true,
+    startedAt: new Date(stats.startedAt).toISOString(),
+    uptimeSec: Math.floor((now - stats.startedAt) / 1000),
+    requests: {
+      total: stats.totalRequests,
+      api: stats.apiRequests,
+      audio: stats.audioRequests,
+    },
+    users: {
+      activeSidsLast5m: activeSids5m,
+      uniqueSidsToday: stats.uniqueSidsToday.size,
+      uniqueSidsTotalSinceStart: stats.uniqueSidsTotal.size,
+      authorizedSessionsCurrent: authorizedSessions,
+      sessionsCurrent: sessions.size,
+      uniqueIpsToday: stats.ipHitsToday.size,
+    },
+    note: 'In-memory stats. They reset on Render restart/redeploy. "Users" are browser sessions (sid), not exact unique humans.',
+  };
+}
+
 function ensureData() { fs.mkdirSync(DATA_DIR, { recursive: true }); }
 
 function parseCookies(req) {
@@ -377,6 +462,14 @@ function serveStatic(req, res, urlPath) {
 }
 
 async function handleApi(req, res, url) {
+  // STATS (simple, for owner)
+  if (req.method === 'GET' && url.pathname === '/api/stats') {
+    const key = process.env.STATS_KEY;
+    const qKey = url.searchParams.get('key');
+    if (key && qKey !== key) return sendJson(res, 401, { error: 'Unauthorized' });
+    return sendJson(res, 200, getStatsSnapshot());
+  }
+
   // AUTH
   if (req.method === 'POST' && url.pathname === '/api/auth/start') {
     ensureSid(req, res);
@@ -398,6 +491,7 @@ async function handleApi(req, res, url) {
     const r = await requestUrl(`${OAUTH}/token`, { method:'POST', headers:{'content-type':'application/x-www-form-urlencoded'}, body: Buffer.from(body) });
     const data = JSON.parse(r.body.toString('utf-8'));
     if (data.access_token) {
+      stats.authLogins += 1;
       writeSession(req, res, { access_token: data.access_token, refresh_token: data.refresh_token || null, expires_in: data.expires_in || null, token_type: data.token_type || 'bearer', saved_at: Date.now(), pending: null });
       return sendJson(res, 200, { ok: true });
     }
@@ -415,6 +509,7 @@ async function handleApi(req, res, url) {
     // verify
     const me = await ymFetch('/account/status', { token });
     if (me.status !== 200) return sendJson(res, 401, { error: 'Invalid token', detail: me.data });
+    stats.authLogins += 1;
     writeSession(req, res, { access_token: token, token_type: 'manual', saved_at: Date.now(), pending: null });
     return sendJson(res, 200, { ok: true, account: me.data?.result?.account || null });
   }
@@ -512,6 +607,7 @@ async function handleApi(req, res, url) {
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+    trackStats(req, url);
     if (url.pathname.startsWith('/api/')) return await handleApi(req, res, url);
     return serveStatic(req, res, url.pathname);
   } catch (e) {
