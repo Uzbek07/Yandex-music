@@ -259,6 +259,7 @@ export function PlayerProvider({ children }) {
     }
     prefetchTrackDirect(t.id)
     a.src = audioSrc(t.id)
+    a.load()
 
     // If track doesn't start within 10 seconds, stop waiting (no auto-skip).
     startTimeoutRef.current = setTimeout(() => {

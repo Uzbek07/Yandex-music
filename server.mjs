@@ -487,11 +487,11 @@ async function handleApi(req, res, url) {
   if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname.startsWith('/api/audio/')) {
     const m = url.pathname.match(/^\/api\/audio\/(\d+)$/);
     if (!m) return sendJson(res, 404, { error: 'Not found' });
-    const s = readSession();
+    const s = readSession(req);
     if (!s?.access_token) return sendJson(res, 401, { error: 'Not authorized' });
     const trackId = m[1];
     try {
-      const r = await getDirectLink(trackId);
+      const r = await getDirectLink(trackId, { session: s });
       if (r.error || !r.url) return sendJson(res, r.status || 502, r || { error: 'No url' });
       return await proxyAudio(req, res, r.url);
     } catch (e) {
@@ -501,7 +501,8 @@ async function handleApi(req, res, url) {
         if (!fresh.error && fresh.url) return await proxyAudio(req, res, fresh.url);
       } catch {}
       if (!res.headersSent) return sendJson(res, 502, { error: e.message });
-      res.destroy(); return;
+      try { res.destroy(); } catch {}
+      return;
     }
   }
 
