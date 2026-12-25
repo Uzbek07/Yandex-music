@@ -1,24 +1,45 @@
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { usePlayer } from '../store.jsx'
 
 export default function MediaKeys() {
   const p = usePlayer()
   const t = p.current
+  const { togglePlay, next, prev, seek, setVolume } = p
+  const progressRef = useRef(0)
+  const durationRef = useRef(0)
+  const volumeRef = useRef(0.9)
+  progressRef.current = p.progress || 0
+  durationRef.current = p.duration || 0
+  volumeRef.current = p.volume
 
   useEffect(() => {
     const onKey = (e) => {
       const tag = (e.target?.tagName || '').toLowerCase()
       if (tag === 'input' || tag === 'textarea' || e.target?.isContentEditable) return
-      if (e.code === 'Space') { e.preventDefault(); p.togglePlay() }
-      else if (e.key === 'ArrowRight' && e.altKey) p.next()
-      else if (e.key === 'ArrowLeft' && e.altKey) p.prev()
-      else if (e.key === 'ArrowRight' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); p.seek(Math.min(p.duration || 0, (p.progress || 0) + 10)) }
-      else if (e.key === 'ArrowLeft' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); p.seek(Math.max(0, (p.progress || 0) - 10)) }
-      else if (e.key === 'm' && !e.ctrlKey && !e.metaKey && !e.altKey) p.setVolume(p.volume === 0 ? 0.8 : 0)
+      if (e.code === 'Space') { e.preventDefault(); togglePlay() }
+      else if (e.key === 'ArrowRight' && e.altKey) next()
+      else if (e.key === 'ArrowLeft' && e.altKey) prev()
+      else if (e.key === 'ArrowRight' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); seek(Math.min(durationRef.current, progressRef.current + 10)) }
+      else if (e.key === 'ArrowLeft' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); seek(Math.max(0, progressRef.current - 10)) }
+      else if (e.key === 'm' && !e.ctrlKey && !e.metaKey && !e.altKey) setVolume(volumeRef.current === 0 ? 0.8 : 0)
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [p])
+  }, [togglePlay, next, prev, seek, setVolume])
+
+  // Media Session handlers are registered with stable callbacks (important for iOS background audio).
+  useEffect(() => {
+    if (!('mediaSession' in navigator)) return
+    try {
+      navigator.mediaSession.setActionHandler('play', () => togglePlay())
+      navigator.mediaSession.setActionHandler('pause', () => togglePlay())
+      navigator.mediaSession.setActionHandler('previoustrack', () => prev())
+      navigator.mediaSession.setActionHandler('nexttrack', () => next())
+      navigator.mediaSession.setActionHandler('seekto', (d) => { if (d.seekTime != null) seek(d.seekTime) })
+      navigator.mediaSession.setActionHandler('seekbackward', (d) => seek(Math.max(0, progressRef.current - (d.seekOffset || 10))))
+      navigator.mediaSession.setActionHandler('seekforward', (d) => seek(Math.min(durationRef.current, progressRef.current + (d.seekOffset || 10))))
+    } catch {}
+  }, [togglePlay, prev, next, seek])
 
   useEffect(() => {
     if (!('mediaSession' in navigator) || !t) return
@@ -32,15 +53,8 @@ export default function MediaKeys() {
           { src: t.cover || t.coverBig, sizes: '200x200', type: 'image/jpeg' },
         ] : []
       })
-      navigator.mediaSession.setActionHandler('play', () => p.togglePlay())
-      navigator.mediaSession.setActionHandler('pause', () => p.togglePlay())
-      navigator.mediaSession.setActionHandler('previoustrack', () => p.prev())
-      navigator.mediaSession.setActionHandler('nexttrack', () => p.next())
-      navigator.mediaSession.setActionHandler('seekto', (d) => { if (d.seekTime != null) p.seek(d.seekTime) })
-      navigator.mediaSession.setActionHandler('seekbackward', (d) => p.seek(Math.max(0, (p.progress || 0) - (d.seekOffset || 10))))
-      navigator.mediaSession.setActionHandler('seekforward', (d) => p.seek(Math.min(p.duration || 0, (p.progress || 0) + (d.seekOffset || 10))))
     } catch {}
-  }, [t, p])
+  }, [t])
 
   useEffect(() => {
     if (!('mediaSession' in navigator)) return

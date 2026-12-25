@@ -261,14 +261,14 @@ export function PlayerProvider({ children }) {
     a.src = audioSrc(t.id)
     a.load()
 
-    // If track doesn't start within 10 seconds, stop waiting (no auto-skip).
+    // Long load on mobile networks: show a hint, do NOT pause or auto-skip.
     startTimeoutRef.current = setTimeout(() => {
       const aa = audioRef.current
       if (!aa) return
       if (String(currentRef.current?.id) !== String(t.id)) return
       if (!aa.paused || aa.currentTime > 0) return
       setIsBuffering(false)
-      showToast('Трек не запустился за 10 секунд. Попробуйте ещё раз (проверьте интернет/вход в аккаунт).', 'error')
+      showToast('???? ????? ???????????. ????????? ????????/????. ??????? Play, ????? ?????????.', 'error')
     }, 10000)
 
     const p = a.play()
@@ -280,9 +280,9 @@ export function PlayerProvider({ children }) {
       clearStartTimeout()
       setIsBuffering(false)
       if (name === 'NotAllowedError') {
-        showToast('Нажмите кнопку воспроизведения ещё раз (браузер блокирует автозапуск).', 'error')
+        showToast('??????? ???????????? ??????????. ??????? Play ??? ???????????.', 'error')
       } else {
-        showToast('Нажмите кнопку воспроизведения ещё раз (браузер блокирует автозапуск).', 'error')
+        showToast('?? ??????? ????????? ???????????????. ??????? Play ??? ???.', 'error')
       }
     })
 
@@ -336,7 +336,7 @@ export function PlayerProvider({ children }) {
         if (!aa) return
         if (!aa.paused) return
         setIsBuffering(false)
-        showToast('Трек не запустился за 10 секунд. Попробуйте ещё раз (проверьте интернет/вход в аккаунт).', 'error')
+        showToast('???? ????? ???????????. ????????? ????????/????. ??????? Play, ????? ?????????.', 'error')
       }, 10000)
 
       const p = a.play()
@@ -346,9 +346,9 @@ export function PlayerProvider({ children }) {
         setIsBuffering(false)
         const name = err?.name || ''
         if (name === 'NotAllowedError') {
-          showToast('Нажмите кнопку воспроизведения ещё раз (браузер блокирует автозапуск).', 'error')
+          showToast('??????? ???????????? ??????????. ??????? Play ??? ???????????.', 'error')
         } else if (name !== 'AbortError') {
-          showToast('Нажмите кнопку воспроизведения ещё раз (браузер блокирует автозапуск).', 'error')
+          showToast('?? ??????? ????????? ???????????????. ??????? Play ??? ???.', 'error')
         }
       })
     } else {
@@ -357,9 +357,16 @@ export function PlayerProvider({ children }) {
     }
   }, [ensureFx, clearStartTimeout, showToast])
 
+
   useEffect(() => {
-    const a = new Audio()
+    // Real <audio> in DOM with playsinline is important for iOS/Safari background playback.
+    const a = document.createElement('audio')
     a.preload = 'auto'
+    a.setAttribute('playsinline', '')
+    a.setAttribute('webkit-playsinline', '')
+    a.setAttribute('x-webkit-airplay', 'allow')
+    a.style.display = 'none'
+    document.body.appendChild(a)
     a.volume = volume
     audioRef.current = a
 
@@ -440,6 +447,7 @@ export function PlayerProvider({ children }) {
       try { persistState() } catch {}
       clearStartTimeout()
       a.pause(); a.src=''
+      if (a.parentNode) a.parentNode.removeChild(a)
       a.removeEventListener('timeupdate', onTime)
       a.removeEventListener('loadedmetadata', onDur)
       a.removeEventListener('durationchange', onDur)
