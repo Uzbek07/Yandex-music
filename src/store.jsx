@@ -93,7 +93,7 @@ function savePlayerState(state) {
   try { localStorage.setItem(PLAYER_STATE_KEY, JSON.stringify(state)) } catch {}
 }
 
-// ????????????? ??????? (Fisher-Yates) ??? ????, ????? ??????? ?????? ??? ?????? ??? ?????????
+// Перемешивание очереди (Fisher-Yates)
 function shuffleArray(arr) {
   const copy = [...arr]
   for (let i = copy.length - 1; i > 0; i--) {
@@ -154,7 +154,7 @@ export function PlayerProvider({ children }) {
     try { window.dispatchEvent(new CustomEvent('ym-toast', { detail: { msg, kind } })) } catch {}
   }, [])
 
-  // ???? ???????? ????????? ?????? ? ?????? ????? ?????? ?????? (????? "???????").
+  // WebAudio FX graph создаём только когда FX включён (по умолчанию off).
   const ensureFx = useCallback((force = false) => {
     const a = audioRef.current
     if (!a) return null
@@ -276,7 +276,7 @@ export function PlayerProvider({ children }) {
       if (String(currentRef.current?.id) !== String(t.id)) return
       if (!aa.paused || aa.currentTime > 0) return
       setIsBuffering(false)
-      showToast('???? ????? ???????????. ????????? ????????/????. ??????? Play, ????? ?????????.', 'error')
+      showToast('Трек долго загружается. Проверьте интернет/вход. Нажмите Play, чтобы повторить.', 'error')
     }, 10000)
 
     const attemptPlay = (attempt = 0) => {
@@ -289,7 +289,7 @@ export function PlayerProvider({ children }) {
         console.warn('Audio play threw', err)
         clearStartTimeout()
         setIsBuffering(false)
-        showToast('?? ??????? ????????? ???????????????. ??????? Play ??? ???.', 'error')
+        showToast('Не удалось запустить воспроизведение. Нажмите Play ещё раз.', 'error')
         return
       }
       if (p && typeof p.catch === 'function') p.catch((err) => {
@@ -307,15 +307,15 @@ export function PlayerProvider({ children }) {
         if (name === 'NotAllowedError') {
           // Autoplay can be blocked on mobile track switches; require one more tap.
           wantPlayingRef.current = true
-          showToast('??????? Play ??? ??????? ????? (????? ???????? ????????????).', 'error')
+          showToast('Нажмите Play для запуска трека (нужно действие пользователя).', 'error')
         } else {
-          showToast('?? ??????? ????????? ???????????????. ??????? Play ??? ???.', 'error')
+          showToast('Не удалось запустить воспроизведение. Нажмите Play ещё раз.', 'error')
         }
       })
     }
     attemptPlay(0)
 
-    document.title = `${t.title} ? ${t.artistText} | ??? ??????`
+    document.title = `${t.title} — ${t.artistText} | Моя Музыка`
     preloadNext(q, i)
     persistState()
   }, [ensureFx, preloadNext, persistState, applyVolumeToOutput, clearStartTimeout, showToast])
@@ -366,7 +366,7 @@ export function PlayerProvider({ children }) {
         if (!aa) return
         if (!aa.paused) return
         setIsBuffering(false)
-        showToast('???? ????? ???????????. ????????? ????????/????. ??????? Play, ????? ?????????.', 'error')
+        showToast('Трек долго загружается. Проверьте интернет/вход. Нажмите Play, чтобы повторить.', 'error')
       }, 10000)
 
       const attemptPlay = (attempt = 0) => {
@@ -377,7 +377,7 @@ export function PlayerProvider({ children }) {
           console.warn('Audio play threw', err)
           clearStartTimeout()
           setIsBuffering(false)
-          showToast('?? ??????? ????????? ???????????????. ??????? Play ??? ???.', 'error')
+          showToast('Не удалось запустить воспроизведение. Нажмите Play ещё раз.', 'error')
           return
         }
         if (p && typeof p.catch === 'function') p.catch((err) => {
@@ -391,9 +391,9 @@ export function PlayerProvider({ children }) {
           }
           setIsBuffering(false)
           if (name === 'NotAllowedError') {
-            showToast('??????? ???????????? ??????????. ??????? Play ??? ???.', 'error')
+            showToast('Браузер заблокировал автозапуск. Нажмите Play ещё раз.', 'error')
           } else {
-            showToast('?? ??????? ????????? ???????????????. ??????? Play ??? ???.', 'error')
+            showToast('Не удалось запустить воспроизведение. Нажмите Play ещё раз.', 'error')
           }
         })
       }
@@ -468,18 +468,22 @@ export function PlayerProvider({ children }) {
         setTimeout(() => {
           const a2 = audioRef.current
           if (!a2 || String(currentRef.current?.id) !== id) return
-          try { a2.load() } catch {}
+          // retry same source without forcing load() (mobile Safari can throw AbortError)
           const p = a2.play()
-          if (p && typeof p.catch === 'function') p.catch(() => {})
-        }, 800)
+          if (p && typeof p.catch === 'function') p.catch(() => {
+            try { a2.load() } catch {}
+            const p2 = a2.play()
+            if (p2 && typeof p2.catch === 'function') p2.catch(() => {})
+          })
+        }, 700)
         return
       }
 
       clearStartTimeout()
-      wantPlayingRef.current = false
       setIsBuffering(false)
       setIsPlaying(false)
-      showToast('РўСЂРµРє РЅРµ Р·Р°РїСѓСЃС‚РёР»СЃСЏ Р·Р° 10 СЃРµРєСѓРЅРґ. РџРѕРїСЂРѕР±СѓР№С‚Рµ РµС‰С‘ СЂР°Р· (РїСЂРѕРІРµСЂСЊС‚Рµ РёРЅС‚РµСЂРЅРµС‚/РІС…РѕРґ РІ Р°РєРєР°СѓРЅС‚).', 'error')
+      wantPlayingRef.current = false
+      showToast('Трек не удалось запустить. Нажмите Play ещё раз (проверьте интернет/вход).', 'error')
     }
     const onEnd = () => {
       if (repeatRef.current) {
@@ -487,7 +491,7 @@ export function PlayerProvider({ children }) {
         a.currentTime = 0
         const p = a.play()
         if (p && typeof p.catch === 'function') p.catch((err) => {
-          if (err?.name === 'NotAllowedError') showToast('??????? Play ??? ??????????? (??????? ??????? ????????).', 'error')
+          if (err?.name === 'NotAllowedError') showToast('Нажмите Play для продолжения (браузер требует действие).', 'error')
         })
         return
       }

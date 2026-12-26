@@ -54,7 +54,7 @@ export default function TrackList({ tracks, loading, error, onRetry, empty, queu
             >
               <td className="num">
                 <span className="idx">{i+1}</span>
-                <button className="play-hov icon-btn" onClick={onPlay} onMouseEnter={warm} onFocus={warm} aria-label="Play">
+                <button className="play-hov icon-btn" onClick={(e) => { e.stopPropagation(); onPlay() }} onMouseEnter={warm} onFocus={warm} aria-label="Play">
                   {playing ? <Pause size={18} /> : <Play size={18} fill="currentColor" />}
                 </button>
               </td>
