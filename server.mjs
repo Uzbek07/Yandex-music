@@ -477,7 +477,7 @@ async function handleApi(req, res, url) {
     if (key && qKey !== key) return send(res, 401, 'Unauthorized. Add ?key=YOUR_STATS_KEY', { 'content-type': 'text/plain; charset=utf-8' });
     const safeKey = encodeURIComponent(qKey || '');
     const html = `<!doctype html><html lang="ru"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>?????????? ???????</title>
+<title>Статистика сервера</title>
 <style>
 body{font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif;background:#0b1220;color:#f1f5f9;margin:0;padding:24px}
 .card{max-width:760px;margin:0 auto;background:#141d31;border:1px solid #22314f;border-radius:16px;padding:20px}
@@ -489,15 +489,15 @@ pre{margin-top:16px;background:#0f172a;border:1px solid #22314f;border-radius:12
 .row{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}
 .ok{color:#86efac}.err{color:#fca5a5}
 </style></head><body><div class="card">
-<div class="row"><div><h1>?????????? ???????</h1><div class="muted">??????????? ????????????? ?????? 5 ???. ??????? ???????????? ??? ???????? Render.</div></div>
-<div id="status" class="muted">????????...</div></div>
+<div class="row"><div><h1>Статистика сервера</h1><div class="muted">Обновляется автоматически каждые 5 секунд. Счётчик сбрасывается при рестарте Render.</div></div>
+<div id="status" class="muted">Загрузка...</div></div>
 <div class="grid">
-  <div class="box"><div class="num" id="active">-</div><div class="label">??????? ?????? (5 ???)</div></div>
-  <div class="box"><div class="num" id="today">-</div><div class="label">?????????? ?????? ???????</div></div>
-  <div class="box"><div class="num" id="total">-</div><div class="label">?????????? ?????? ? ???????</div></div>
-  <div class="box"><div class="num" id="auth">-</div><div class="label">???????????? ??????</div></div>
-  <div class="box"><div class="num" id="ips">-</div><div class="label">?????????? IP ???????</div></div>
-  <div class="box"><div class="num" id="audio">-</div><div class="label">???????? ?????</div></div>
+  <div class="box"><div class="num" id="active">-</div><div class="label">Активны сейчас (5 мин)</div></div>
+  <div class="box"><div class="num" id="today">-</div><div class="label">Уникальные сессии сегодня</div></div>
+  <div class="box"><div class="num" id="total">-</div><div class="label">Уникальные сессии с запуска</div></div>
+  <div class="box"><div class="num" id="auth">-</div><div class="label">Авторизовано сейчас</div></div>
+  <div class="box"><div class="num" id="ips">-</div><div class="label">Уникальные IP сегодня</div></div>
+  <div class="box"><div class="num" id="audio">-</div><div class="label">Запросов аудио</div></div>
 </div>
 <pre id="raw">...</pre>
 </div>
@@ -508,7 +508,7 @@ async function load(){
   try{
     const r = await fetch(url, {cache:'no-store'});
     const d = await r.json();
-    if(!r.ok){ document.getElementById('status').innerHTML='<span class="err">??????: '+(d.error||r.status)+'</span>'; return; }
+    if(!r.ok){ document.getElementById('status').innerHTML='<span class="err">Ошибка: '+(d.error||r.status)+'</span>'; return; }
     document.getElementById('active').textContent=d.users?.activeSidsLast5m ?? '-';
     document.getElementById('today').textContent=d.users?.uniqueSidsToday ?? '-';
     document.getElementById('total').textContent=d.users?.uniqueSidsTotalSinceStart ?? '-';
@@ -516,9 +516,9 @@ async function load(){
     document.getElementById('ips').textContent=d.users?.uniqueIpsToday ?? '-';
     document.getElementById('audio').textContent=d.requests?.audio ?? '-';
     document.getElementById('raw').textContent=JSON.stringify(d,null,2);
-    document.getElementById('status').innerHTML='<span class="ok">??????</span> ? '+new Date().toLocaleTimeString();
+    document.getElementById('status').innerHTML='<span class="ok">Онлайн</span> • '+new Date().toLocaleTimeString();
   }catch(e){
-    document.getElementById('status').innerHTML='<span class="err">??? ?????</span>';
+    document.getElementById('status').innerHTML='<span class="err">Нет связи</span>';
   }
 }
 load(); setInterval(load, 5000);
