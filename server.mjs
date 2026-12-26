@@ -470,6 +470,62 @@ async function handleApi(req, res, url) {
     return sendJson(res, 200, getStatsSnapshot());
   }
 
+  // Live stats page (auto-refresh)
+  if (req.method === 'GET' && url.pathname === '/api/stats/view') {
+    const key = process.env.STATS_KEY;
+    const qKey = url.searchParams.get('key');
+    if (key && qKey !== key) return send(res, 401, 'Unauthorized. Add ?key=YOUR_STATS_KEY', { 'content-type': 'text/plain; charset=utf-8' });
+    const safeKey = encodeURIComponent(qKey || '');
+    const html = `<!doctype html><html lang="ru"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>?????????? ???????</title>
+<style>
+body{font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif;background:#0b1220;color:#f1f5f9;margin:0;padding:24px}
+.card{max-width:760px;margin:0 auto;background:#141d31;border:1px solid #22314f;border-radius:16px;padding:20px}
+h1{margin:0 0 6px;font-size:24px}.muted{color:#94a3b8;font-size:14px;margin-bottom:18px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}
+.box{background:#19243b;border:1px solid #22314f;border-radius:12px;padding:14px}
+.num{font-size:28px;font-weight:800;color:#ffcc00}.label{font-size:13px;color:#cbd5e1;margin-top:4px}
+pre{margin-top:16px;background:#0f172a;border:1px solid #22314f;border-radius:12px;padding:12px;overflow:auto;font-size:12px;color:#cbd5e1}
+.row{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.ok{color:#86efac}.err{color:#fca5a5}
+</style></head><body><div class="card">
+<div class="row"><div><h1>?????????? ???????</h1><div class="muted">??????????? ????????????? ?????? 5 ???. ??????? ???????????? ??? ???????? Render.</div></div>
+<div id="status" class="muted">????????...</div></div>
+<div class="grid">
+  <div class="box"><div class="num" id="active">-</div><div class="label">??????? ?????? (5 ???)</div></div>
+  <div class="box"><div class="num" id="today">-</div><div class="label">?????????? ?????? ???????</div></div>
+  <div class="box"><div class="num" id="total">-</div><div class="label">?????????? ?????? ? ???????</div></div>
+  <div class="box"><div class="num" id="auth">-</div><div class="label">???????????? ??????</div></div>
+  <div class="box"><div class="num" id="ips">-</div><div class="label">?????????? IP ???????</div></div>
+  <div class="box"><div class="num" id="audio">-</div><div class="label">???????? ?????</div></div>
+</div>
+<pre id="raw">...</pre>
+</div>
+<script>
+const key=${JSON.stringify(qKey || '')};
+const url='/api/stats' + (key ? ('?key=' + encodeURIComponent(key)) : '');
+async function load(){
+  try{
+    const r = await fetch(url, {cache:'no-store'});
+    const d = await r.json();
+    if(!r.ok){ document.getElementById('status').innerHTML='<span class="err">??????: '+(d.error||r.status)+'</span>'; return; }
+    document.getElementById('active').textContent=d.users?.activeSidsLast5m ?? '-';
+    document.getElementById('today').textContent=d.users?.uniqueSidsToday ?? '-';
+    document.getElementById('total').textContent=d.users?.uniqueSidsTotalSinceStart ?? '-';
+    document.getElementById('auth').textContent=d.users?.authorizedSessionsCurrent ?? '-';
+    document.getElementById('ips').textContent=d.users?.uniqueIpsToday ?? '-';
+    document.getElementById('audio').textContent=d.requests?.audio ?? '-';
+    document.getElementById('raw').textContent=JSON.stringify(d,null,2);
+    document.getElementById('status').innerHTML='<span class="ok">??????</span> ? '+new Date().toLocaleTimeString();
+  }catch(e){
+    document.getElementById('status').innerHTML='<span class="err">??? ?????</span>';
+  }
+}
+load(); setInterval(load, 5000);
+</script></body></html>`;
+    return send(res, 200, html, { 'content-type': 'text/html; charset=utf-8' });
+  }
+
   // AUTH
   if (req.method === 'POST' && url.pathname === '/api/auth/start') {
     ensureSid(req, res);
