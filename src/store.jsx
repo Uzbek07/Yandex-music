@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useMemo, useRef, useState, useCallback } from 'react'
+﻿import React, { createContext, useContext, useEffect, useMemo, useRef, useState, useCallback } from 'react'
 import { authApi, ym, normalizeTrack, audioSrc, prefetchTrackDirect } from './api'
 import { createAudioFx, FX_MODES } from './audioFx'
 
@@ -130,6 +130,7 @@ export function PlayerProvider({ children }) {
   const [likedIds, setLikedIds] = useState(() => {
     try { return new Set(JSON.parse(localStorage.getItem('ym-liked-ids')||'[]')) } catch { return new Set() }
   })
+  const wantPlayingRef = useRef(false)
   const queueRef = useRef(queue); queueRef.current = queue
   const indexRef = useRef(index); indexRef.current = index
   const shuffleRef = useRef(shuffle); shuffleRef.current = shuffle
@@ -247,6 +248,7 @@ export function PlayerProvider({ children }) {
     if (!a) return
     retryRef.current = { trackId: String(t.id), count: 0 }
     clearStartTimeout()
+    wantPlayingRef.current = true
     setIsBuffering(true)
     setIndex(i); indexRef.current = i
     setCurrent(t); currentRef.current = t
@@ -258,10 +260,16 @@ export function PlayerProvider({ children }) {
       applyVolumeToOutput()
     }
     prefetchTrackDirect(t.id)
-    a.src = audioSrc(t.id)
-    a.load()
 
-    // Long load on mobile networks: show a hint, do NOT pause or auto-skip.
+    // Mobile Safari: avoid pause()+load() race; setting src is enough.
+    const nextSrc = audioSrc(t.id)
+    if (a.src !== nextSrc) {
+      a.src = nextSrc
+    } else {
+      try { a.currentTime = 0 } catch {}
+    }
+
+    // Long load hint only (no pause, no auto-skip).
     startTimeoutRef.current = setTimeout(() => {
       const aa = audioRef.current
       if (!aa) return
@@ -271,20 +279,41 @@ export function PlayerProvider({ children }) {
       showToast('???? ????? ???????????. ????????? ????????/????. ??????? Play, ????? ?????????.', 'error')
     }, 10000)
 
-    const p = a.play()
-    if (p && typeof p.catch === 'function') p.catch((err) => {
-      console.warn('Audio play failed', err)
-      const name = err?.name || ''
-      // AbortError happens during quick source switches; don't show an error.
-      if (name === 'AbortError') return
-      clearStartTimeout()
-      setIsBuffering(false)
-      if (name === 'NotAllowedError') {
-        showToast('??????? ???????????? ??????????. ??????? Play ??? ???????????.', 'error')
-      } else {
+    const attemptPlay = (attempt = 0) => {
+      const aa = audioRef.current
+      if (!aa || String(currentRef.current?.id) !== String(t.id)) return
+      let p
+      try {
+        p = aa.play()
+      } catch (err) {
+        console.warn('Audio play threw', err)
+        clearStartTimeout()
+        setIsBuffering(false)
         showToast('?? ??????? ????????? ???????????????. ??????? Play ??? ???.', 'error')
+        return
       }
-    })
+      if (p && typeof p.catch === 'function') p.catch((err) => {
+        console.warn('Audio play failed', err)
+        const name = err?.name || ''
+        // AbortError happens during source switches on mobile; retry same track.
+        if (name === 'AbortError') {
+          if (attempt < 2 && String(currentRef.current?.id) === String(t.id) && wantPlayingRef.current) {
+            setTimeout(() => attemptPlay(attempt + 1), 180)
+          }
+          return
+        }
+        clearStartTimeout()
+        setIsBuffering(false)
+        if (name === 'NotAllowedError') {
+          // Autoplay can be blocked on mobile track switches; require one more tap.
+          wantPlayingRef.current = true
+          showToast('??????? Play ??? ??????? ????? (????? ???????? ????????????).', 'error')
+        } else {
+          showToast('?? ??????? ????????? ???????????????. ??????? Play ??? ???.', 'error')
+        }
+      })
+    }
+    attemptPlay(0)
 
     document.title = `${t.title} ? ${t.artistText} | ??? ??????`
     preloadNext(q, i)
@@ -321,9 +350,10 @@ export function PlayerProvider({ children }) {
     const a = audioRef.current; if (!a) return
     if (a.paused) {
       const t = currentRef.current
+      wantPlayingRef.current = true
       if (!a.src && t?.id) {
         a.src = audioSrc(t.id)
-        a.load()
+        // don't call load() here; can cause AbortError on mobile
       }
       if (fxModeRef.current !== 'off') {
         const fx = ensureFx(true)
@@ -339,19 +369,37 @@ export function PlayerProvider({ children }) {
         showToast('???? ????? ???????????. ????????? ????????/????. ??????? Play, ????? ?????????.', 'error')
       }, 10000)
 
-      const p = a.play()
-      if (p && typeof p.catch === 'function') p.catch((err) => {
-        console.warn('Audio play failed', err)
-        clearStartTimeout()
-        setIsBuffering(false)
-        const name = err?.name || ''
-        if (name === 'NotAllowedError') {
-          showToast('??????? ???????????? ??????????. ??????? Play ??? ???????????.', 'error')
-        } else if (name !== 'AbortError') {
+      const attemptPlay = (attempt = 0) => {
+        const aa = audioRef.current
+        if (!aa) return
+        let p
+        try { p = aa.play() } catch (err) {
+          console.warn('Audio play threw', err)
+          clearStartTimeout()
+          setIsBuffering(false)
           showToast('?? ??????? ????????? ???????????????. ??????? Play ??? ???.', 'error')
+          return
         }
-      })
+        if (p && typeof p.catch === 'function') p.catch((err) => {
+          console.warn('Audio play failed', err)
+          clearStartTimeout()
+          const name = err?.name || ''
+          if (name === 'AbortError') {
+            if (attempt < 2 && wantPlayingRef.current) { setTimeout(() => attemptPlay(attempt + 1), 150); return }
+            setIsBuffering(false)
+            return
+          }
+          setIsBuffering(false)
+          if (name === 'NotAllowedError') {
+            showToast('??????? ???????????? ??????????. ??????? Play ??? ???.', 'error')
+          } else {
+            showToast('?? ??????? ????????? ???????????????. ??????? Play ??? ???.', 'error')
+          }
+        })
+      }
+      attemptPlay(0)
     } else {
+      wantPlayingRef.current = false
       clearStartTimeout()
       a.pause()
     }
@@ -362,27 +410,43 @@ export function PlayerProvider({ children }) {
     // Real <audio> in DOM with playsinline is important for iOS/Safari background playback.
     const a = document.createElement('audio')
     a.preload = 'auto'
+    a.playsInline = true
     a.setAttribute('playsinline', '')
     a.setAttribute('webkit-playsinline', '')
-    a.setAttribute('x-webkit-airplay', 'allow')
+    a.controls = false
     a.style.display = 'none'
     document.body.appendChild(a)
     a.volume = volume
     audioRef.current = a
+    try { if (navigator.audioSession) navigator.audioSession.type = 'playback' } catch {}
 
     const onTime = () => setProgress(a.currentTime || 0)
     const onDur = () => setDuration(a.duration || 0)
     const onPlay = () => {
+      wantPlayingRef.current = true
       setIsPlaying(true); setIsBuffering(false)
       clearStartTimeout()
+      try { if (navigator.audioSession) navigator.audioSession.type = 'playback' } catch {}
       if ('mediaSession' in navigator) {
         try { navigator.mediaSession.playbackState = 'playing' } catch {}
       }
     }
     const onPause = () => {
-      setIsPlaying(false)
+      // Safari/iOS may pause audio on background/interruption. If user didn't press pause, try to resume.
+      const aEl = audioRef.current
+      if (wantPlayingRef.current && aEl && aEl.src && !aEl.ended) {
+        setTimeout(() => {
+          const aa = audioRef.current
+          if (!aa || !wantPlayingRef.current || !aa.paused || !aa.src || aa.ended) return
+          try { if (navigator.audioSession) navigator.audioSession.type = 'playback' } catch {}
+          const p = aa.play()
+          if (p && typeof p.catch === 'function') p.catch(() => {})
+        }, 350)
+      } else {
+        setIsPlaying(false)
+      }
       if ('mediaSession' in navigator) {
-        try { navigator.mediaSession.playbackState = 'paused' } catch {}
+        try { navigator.mediaSession.playbackState = wantPlayingRef.current ? 'playing' : 'paused' } catch {}
       }
     }
     const onWaiting = () => setIsBuffering(true)
@@ -412,22 +476,34 @@ export function PlayerProvider({ children }) {
       }
 
       clearStartTimeout()
+      wantPlayingRef.current = false
       setIsBuffering(false)
       setIsPlaying(false)
-      showToast('Трек не запустился за 10 секунд. Попробуйте ещё раз (проверьте интернет/вход в аккаунт).', 'error')
+      showToast('РўСЂРµРє РЅРµ Р·Р°РїСѓСЃС‚РёР»СЃСЏ Р·Р° 10 СЃРµРєСѓРЅРґ. РџРѕРїСЂРѕР±СѓР№С‚Рµ РµС‰С‘ СЂР°Р· (РїСЂРѕРІРµСЂСЊС‚Рµ РёРЅС‚РµСЂРЅРµС‚/РІС…РѕРґ РІ Р°РєРєР°СѓРЅС‚).', 'error')
     }
     const onEnd = () => {
-      if (repeatRef.current) { a.currentTime = 0; a.play().catch(()=>{}); return }
+      if (repeatRef.current) {
+        wantPlayingRef.current = true
+        a.currentTime = 0
+        const p = a.play()
+        if (p && typeof p.catch === 'function') p.catch((err) => {
+          if (err?.name === 'NotAllowedError') showToast('??????? Play ??? ??????????? (??????? ??????? ????????).', 'error')
+        })
+        return
+      }
       const q = queueRef.current; const i = indexRef.current
-      if (!q.length) { setIsPlaying(false); return }
+      if (!q.length) { wantPlayingRef.current = false; setIsPlaying(false); return }
       let next = i + 1
       if (shuffleRef.current && q.length > 1) {
         let n = i; let guard=0; while(n===i && guard++<20) n = Math.floor(Math.random()*q.length); next = n
       }
       if (next < q.length) playIndexRef.current?.(next, q)
       else {
-        const reshuffled = shuffleArray(q)
-        playListRef.current?.(reshuffled, 0, false)
+        // End of queue: stop cleanly (no surprise jump).
+        wantPlayingRef.current = false
+        clearStartTimeout()
+        setIsPlaying(false)
+        setIsBuffering(false)
       }
     }
 
@@ -496,13 +572,37 @@ export function PlayerProvider({ children }) {
 
   useEffect(() => {
     const id = setInterval(() => { if (currentRef.current) persistState() }, 5000)
-    const onVis = () => { if (document.visibilityState === 'hidden') persistState() }
+
+    const resumeIfNeeded = () => {
+      const a = audioRef.current
+      if (!a || !wantPlayingRef.current) return
+      try { if (navigator.audioSession) navigator.audioSession.type = 'playback' } catch {}
+      if (fxModeRef.current !== 'off' && fxRef.current?.ctx?.state === 'suspended') {
+        try { fxRef.current.resume?.() } catch {}
+      }
+      if (a.paused && a.src && !a.ended) {
+        const p = a.play()
+        if (p && typeof p.catch === 'function') p.catch(() => {})
+      }
+    }
+
+    const onVis = () => {
+      if (document.visibilityState === 'hidden') { persistState(); return }
+      if (document.visibilityState === 'visible') resumeIfNeeded()
+    }
+    const onPageShow = () => resumeIfNeeded()
+    const onFocus = () => resumeIfNeeded()
     const onBeforeUnload = () => persistState()
+
     window.addEventListener('beforeunload', onBeforeUnload)
+    window.addEventListener('pageshow', onPageShow)
+    window.addEventListener('focus', onFocus)
     document.addEventListener('visibilitychange', onVis)
     return () => {
       clearInterval(id)
       window.removeEventListener('beforeunload', onBeforeUnload)
+      window.removeEventListener('pageshow', onPageShow)
+      window.removeEventListener('focus', onFocus)
       document.removeEventListener('visibilitychange', onVis)
     }
   }, [persistState])
@@ -557,3 +657,4 @@ export function PlayerProvider({ children }) {
 
   return <PlayerCtx.Provider value={value}>{children}</PlayerCtx.Provider>
 }
+
