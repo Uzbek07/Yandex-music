@@ -19,6 +19,7 @@ const CLIENT_ID = process.env.YM_CLIENT_ID || '23cabbbdc6cd418abb4b39c32c41195d'
 const CLIENT_SECRET = process.env.YM_CLIENT_SECRET || '53bc75238f0c4d08a118e51fe9203300';
 const DEVICE_NAME = 'MusicDesktop';
 const OAUTH_SCOPES = 'login:info login:email music:content music:read';
+const AUTH_MODE = (process.env.YM_AUTH_MODE || (process.env.YM_CLIENT_ID ? 'oauth' : 'device')).toLowerCase();
 
 // Per-user sessions. Each browser gets its own Yandex account session.
 // In-memory cache for speed + signed auth cookie for persistence across Render restarts/sleep.
@@ -213,9 +214,17 @@ function clearAuthCookie(res) {
 }
 
 function getPublicBaseUrl(req) {
+  const envBase = (process.env.PUBLIC_BASE_URL || process.env.YM_PUBLIC_BASE_URL || '').trim().replace(/\/+$/, '');
+  if (envBase) return envBase;
   const proto = (req.headers['x-forwarded-proto'] || 'http').toString().split(',')[0].trim() || 'http';
   const host = (req.headers['x-forwarded-host'] || req.headers.host || `localhost:${PORT}`).toString().split(',')[0].trim();
   return `${proto}://${host}`;
+}
+
+function getRedirectUri(req) {
+  const explicit = (process.env.YM_REDIRECT_URI || '').trim();
+  if (explicit) return explicit;
+  return `${getPublicBaseUrl(req)}/api/auth/yandex/callback`;
 }
 
 function setOauthStateCookie(res, state) {
@@ -687,12 +696,25 @@ load(); setInterval(load, 5000);
   }
 
   // AUTH
+  if (req.method === 'GET' && url.pathname === '/api/auth/options') {
+    return sendJson(res, 200, {
+      mode: AUTH_MODE === 'oauth' ? 'oauth' : 'device',
+      hasCustomClient: Boolean(process.env.YM_CLIENT_ID),
+      redirectUri: getRedirectUri(req),
+    });
+  }
+
   // Simple browser login: redirect to Yandex OAuth and return back with token saved in server session/cookie.
   if (req.method === 'GET' && url.pathname === '/api/auth/yandex/start') {
+    if (AUTH_MODE !== 'oauth') {
+      res.writeHead(302, { Location: '/login?auth_error=oauth_not_configured' });
+      res.end();
+      return true;
+    }
     ensureSid(req, res);
     const state = crypto.randomBytes(18).toString('hex');
     setOauthStateCookie(res, state);
-    const redirectUri = `${getPublicBaseUrl(req)}/api/auth/yandex/callback`;
+    const redirectUri = getRedirectUri(req);
     const authUrl = new URL(`${OAUTH}/authorize`);
     authUrl.searchParams.set('response_type', 'code');
     authUrl.searchParams.set('client_id', CLIENT_ID);
@@ -723,7 +745,7 @@ load(); setInterval(load, 5000);
       res.end();
       return true;
     }
-    const redirectUri = `${getPublicBaseUrl(req)}/api/auth/yandex/callback`;
+    const redirectUri = getRedirectUri(req);
     const body = new URLSearchParams({
       grant_type: 'authorization_code',
       code,

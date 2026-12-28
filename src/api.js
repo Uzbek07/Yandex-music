@@ -38,9 +38,9 @@ export async function api(path, { method = 'GET', body, headers = {}, ...rest } 
 
 export const authApi = {
   status: () => api('/auth/status'),
+  options: () => api('/auth/options'),
   start: () => api('/auth/start', { method: 'POST' }),
   poll: () => api('/auth/poll', { method: 'POST' }),
-  token: (token) => api('/auth/token', { method: 'POST', body: { token } }),
   logout: () => api('/auth/logout', { method: 'POST' }).catch(() => {}),
 }
 
