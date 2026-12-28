@@ -930,20 +930,14 @@ load(); setInterval(load, 5000);
     const s = readSession(req);
     if (!s?.access_token) return sendJson(res, 401, { error: 'Not authorized' });
     const trackId = m[1];
-    try {
-      const r = await getDirectLink(trackId, { session: s });
-      if (r.error || !r.url) return sendJson(res, r.status || 502, r || { error: 'No url' });
-      return await proxyAudio(req, res, r.url);
-    } catch (e) {
-      // Force refresh direct link
-      try {
-        const fresh = await getDirectLink(trackId, { force: true, session: s });
-        if (!fresh.error && fresh.url) return await proxyAudio(req, res, fresh.url);
-      } catch {}
-      if (!res.headersSent) return sendJson(res, 502, { error: e.message });
-      try { res.destroy(); } catch {}
-      return;
+    let r = await getDirectLink(trackId, { session: s });
+    if (r.error || !r.url) {
+      r = await getDirectLink(trackId, { force: true, session: s });
     }
+    if (r.error || !r.url) {
+      return sendJson(res, r.status || 502, r.error || { error: 'No url' });
+    }
+    return await proxyAudio(req, res, r.url);
   }
 
   return sendJson(res, 404, { error: 'Not found' });
