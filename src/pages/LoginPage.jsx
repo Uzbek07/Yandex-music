@@ -96,6 +96,9 @@ export default function LoginPage() {
       setCode(codeVal)
       setVerifyUrl(url)
       setPhase('waiting')
+      if (codeVal) {
+        try { navigator.clipboard?.writeText(codeVal).catch(() => {}) } catch {}
+      }
       window.open(url, '_blank', 'noopener')
     } catch (e) {
       setErr(e?.message || 'Не удалось начать вход')
@@ -141,6 +144,12 @@ export default function LoginPage() {
               <a className="btn btn-primary btn-wide" href={verifyUrl} target="_blank" rel="noreferrer">
                 <ExternalLink size={18} /> Открыть вход в Яндексе
               </a>
+              {code && (
+                <button type="button" className="btn btn-ghost" style={{marginTop:10, fontSize:12, padding:'6px 10px'}}
+                  onClick={() => { try { navigator.clipboard?.writeText(code).catch(() => {}) } catch {} }}>
+                  Скопировать код ({code})
+                </button>
+              )}
               <div style={{marginTop:10, color:'var(--muted)', fontSize:12}}>
                 После подтверждения вход завершится автоматически.
               </div>
