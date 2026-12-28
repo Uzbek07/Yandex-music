@@ -242,6 +242,13 @@ function readOauthStateCookie(req) {
   return cookies['ym_oauth_state'] || '';
 }
 
+function setDeviceFallbackCookie(res) {
+  appendSetCookie(res, `ym_auth_fallback=device; Path=/; HttpOnly; SameSite=Lax; Max-Age=${60 * 60 * 24 * 30}${cookieSecure()}`);
+}
+function hasDeviceFallback(req) {
+  return parseCookies(req)['ym_auth_fallback'] === 'device';
+}
+
 function readAuthCookie(req) {
   const cookies = parseCookies(req);
   return decodeAuthCookie(cookies[AUTH_COOKIE] || '');
@@ -701,8 +708,9 @@ load(); setInterval(load, 5000);
 
   // AUTH
   if (req.method === 'GET' && url.pathname === '/api/auth/options') {
+    const effective = AUTH_MODE === 'oauth' && !hasDeviceFallback(req) ? 'oauth' : 'device';
     return sendJson(res, 200, {
-      mode: AUTH_MODE === 'oauth' ? 'oauth' : 'device',
+      mode: effective,
       hasCustomClient: Boolean(process.env.YM_CLIENT_ID),
       redirectUri: getRedirectUri(req),
     });
@@ -766,6 +774,7 @@ load(); setInterval(load, 5000);
         // Custom OAuth app can login to Yandex passport but may not be allowed to access Yandex Music API.
         // Fall back to device flow for full Music API access (no manual token/code entry in the UI).
         clearSession(req, res);
+        setDeviceFallbackCookie(res);
         res.writeHead(302, { Location: '/login?auth_error=music_api_denied&fallback=device' });
         res.end();
         return true;
