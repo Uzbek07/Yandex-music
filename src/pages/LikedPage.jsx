@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { Play, Heart } from 'lucide-react'
-import { ym, normalizeTrack } from '../api.js'
+import { ym, authApi, normalizeTrack } from '../api.js'
 import TrackList from '../components/TrackList.jsx'
 import { usePlayer, useAuth } from '../store.jsx'
 
@@ -19,7 +19,11 @@ export default function LikedPage() {
         const st = await ym.get('/account/status').catch(()=>null)
         uid = st?.result?.account?.uid
       }
-      if (!uid) throw new Error('Нет uid аккаунта')
+      if (!uid) {
+        const st2 = await authApi.status().catch(()=>null)
+        uid = st2?.account?.uid
+      }
+      if (!uid) throw new Error('Не удалось получить ID аккаунта. Перезайдите в аккаунт.')
       window.__YM_UID__ = uid
       // liked tracks list (ids)
       const liked = await ym.get(`/users/${uid}/likes/tracks`)
