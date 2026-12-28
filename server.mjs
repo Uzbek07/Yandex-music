@@ -18,6 +18,7 @@ const OAUTH = 'https://oauth.yandex.ru';
 const CLIENT_ID = process.env.YM_CLIENT_ID || '23cabbbdc6cd418abb4b39c32c41195d';
 const CLIENT_SECRET = process.env.YM_CLIENT_SECRET || '53bc75238f0c4d08a118e51fe9203300';
 const DEVICE_NAME = 'MusicDesktop';
+const OAUTH_SCOPES = 'login:info login:email music:content music:read';
 
 // Per-user sessions. Each browser gets its own Yandex account session.
 // In-memory cache for speed + signed auth cookie for persistence across Render restarts/sleep.
@@ -211,6 +212,23 @@ function clearAuthCookie(res) {
   appendSetCookie(res, `${AUTH_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${cookieSecure()}`);
 }
 
+function getPublicBaseUrl(req) {
+  const proto = (req.headers['x-forwarded-proto'] || 'http').toString().split(',')[0].trim() || 'http';
+  const host = (req.headers['x-forwarded-host'] || req.headers.host || `localhost:${PORT}`).toString().split(',')[0].trim();
+  return `${proto}://${host}`;
+}
+
+function setOauthStateCookie(res, state) {
+  appendSetCookie(res, `ym_oauth_state=${encodeURIComponent(state)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=600${cookieSecure()}`);
+}
+function clearOauthStateCookie(res) {
+  appendSetCookie(res, `ym_oauth_state=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${cookieSecure()}`);
+}
+function readOauthStateCookie(req) {
+  const cookies = parseCookies(req);
+  return cookies['ym_oauth_state'] || '';
+}
+
 function readAuthCookie(req) {
   const cookies = parseCookies(req);
   return decodeAuthCookie(cookies[AUTH_COOKIE] || '');
@@ -313,20 +331,47 @@ function requestUrl(urlStr, { method='GET', headers={}, body=null, redirect=true
   });
 }
 
-async function ymFetch(apiPath, { method='GET', query=null, body=null, token=null, session=null } = {}) {
-  const tok = token || session?.access_token;
-  const url = new URL(apiPath, YM_API);
-  if (query) for (const [k,v] of Object.entries(query)) { if (v !== undefined && v !== null && v !== '') url.searchParams.set(k, String(v)); }
-  const headers = { 'Accept': 'application/json' };
-  if (tok) headers['Authorization'] = `OAuth ${tok}`;
-  let payload = null;
-  if (body != null) {
-    if (typeof body === 'string') { payload = Buffer.from(body); headers['content-type'] = headers['content-type'] || 'application/x-www-form-urlencoded'; }
-    else { payload = Buffer.from(JSON.stringify(body)); headers['content-type'] = 'application/json'; }
+async function refreshYandexToken(session) {
+  const rt = session?.refresh_token;
+  if (!rt) return null;
+  const body = new URLSearchParams({
+    grant_type: 'refresh_token',
+    refresh_token: rt,
+    client_id: CLIENT_ID,
+    client_secret: CLIENT_SECRET,
+  }).toString();
+  const r = await requestUrl(`${OAUTH}/token`, { method:'POST', headers:{'content-type':'application/x-www-form-urlencoded'}, body: Buffer.from(body) });
+  let data = {};
+  try { data = JSON.parse(r.body.toString('utf-8')); } catch { data = {}; }
+  if (r.status === 200 && data.access_token) {
+    return {
+      access_token: data.access_token,
+      refresh_token: data.refresh_token || rt,
+      expires_in: data.expires_in || null,
+      token_type: data.token_type || session.token_type || 'bearer',
+      saved_at: Date.now(),
+    };
   }
+  return null;
+}
+
+async function ymFetch(apiPath, { method='GET', query=null, body=null, token=null, session=null } = {}) {
+  const url = new URL(YM_API + apiPath);
+  if (query) for (const [k,v] of Object.entries(query)) if (v !== undefined && v !== null) url.searchParams.set(k, String(v));
+  const headers = {
+    'Authorization': `OAuth ${token || session?.access_token}`,
+    'Accept': 'application/json',
+    'X-Yandex-Music-Client': 'YandexMusicDesktop/1.0.0',
+  };
+  let payload = null;
+  if (body && typeof body === 'object' && !(body instanceof Buffer)) { headers['content-type'] = 'application/x-www-form-urlencoded'; payload = Buffer.from(new URLSearchParams(Object.entries(body).map(([k,v])=>[k, String(v)])).toString()); }
+  else if (typeof body === 'string') { headers['content-type'] = 'application/json'; payload = Buffer.from(body); }
+  else if (body instanceof Buffer) payload = body;
   const resp = await requestUrl(url.toString(), { method, headers, body: payload });
-  const text = resp.body.toString('utf-8');
-  let data = null; try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+  const ct = (resp.headers['content-type'] || '').toLowerCase();
+  let data = null;
+  if (ct.includes('application/json')) { try { data = JSON.parse(resp.body.toString('utf-8')); } catch { data = resp.body.toString('utf-8'); } }
+  else { try { data = JSON.parse(resp.body.toString('utf-8')); } catch { data = resp.body.toString('utf-8'); } }
   return { status: resp.status, data, headers: resp.headers };
 }
 
@@ -642,6 +687,67 @@ load(); setInterval(load, 5000);
   }
 
   // AUTH
+  // Simple browser login: redirect to Yandex OAuth and return back with token saved in server session/cookie.
+  if (req.method === 'GET' && url.pathname === '/api/auth/yandex/start') {
+    ensureSid(req, res);
+    const state = crypto.randomBytes(18).toString('hex');
+    setOauthStateCookie(res, state);
+    const redirectUri = `${getPublicBaseUrl(req)}/api/auth/yandex/callback`;
+    const authUrl = new URL(`${OAUTH}/authorize`);
+    authUrl.searchParams.set('response_type', 'code');
+    authUrl.searchParams.set('client_id', CLIENT_ID);
+    authUrl.searchParams.set('redirect_uri', redirectUri);
+    authUrl.searchParams.set('force_confirm', 'yes');
+    authUrl.searchParams.set('state', state);
+    // scope is optional for some clients; harmless if ignored
+    authUrl.searchParams.set('scope', OAUTH_SCOPES);
+    res.writeHead(302, { Location: authUrl.toString() });
+    res.end();
+    return true;
+  }
+
+  if (req.method === 'GET' && url.pathname === '/api/auth/yandex/callback') {
+    const err = url.searchParams.get('error');
+    const state = url.searchParams.get('state') || '';
+    const code = url.searchParams.get('code') || '';
+    const expectedState = readOauthStateCookie(req);
+    clearOauthStateCookie(res);
+    if (err) {
+      const msg = encodeURIComponent(err);
+      res.writeHead(302, { Location: `/login?auth_error=${msg}` });
+      res.end();
+      return true;
+    }
+    if (!code || !state || !expectedState || state !== expectedState) {
+      res.writeHead(302, { Location: '/login?auth_error=state_mismatch' });
+      res.end();
+      return true;
+    }
+    const redirectUri = `${getPublicBaseUrl(req)}/api/auth/yandex/callback`;
+    const body = new URLSearchParams({
+      grant_type: 'authorization_code',
+      code,
+      client_id: CLIENT_ID,
+      client_secret: CLIENT_SECRET,
+      redirect_uri: redirectUri,
+    }).toString();
+    const r = await requestUrl(`${OAUTH}/token`, { method:'POST', headers:{'content-type':'application/x-www-form-urlencoded'}, body: Buffer.from(body) });
+    let data = {};
+    try { data = JSON.parse(r.body.toString('utf-8')); } catch { data = { error: 'bad_token_response' }; }
+    if (r.status === 200 && data.access_token) {
+      stats.authLogins += 1;
+      writeSession(req, res, { access_token: data.access_token, refresh_token: data.refresh_token || null, expires_in: data.expires_in || null, token_type: data.token_type || 'bearer', saved_at: Date.now(), pending: null });
+      res.writeHead(302, { Location: '/' });
+      res.end();
+      return true;
+    }
+    const msg = encodeURIComponent(data.error_description || data.error || 'oauth_failed');
+    res.writeHead(302, { Location: `/login?auth_error=${msg}` });
+    res.end();
+    return true;
+  }
+
+  // Legacy device-code endpoints kept for compatibility (not used by default UI)
   if (req.method === 'POST' && url.pathname === '/api/auth/start') {
     ensureSid(req, res);
     const deviceId = 'desktop-' + crypto.randomBytes(5).toString('hex');
@@ -672,18 +778,6 @@ load(); setInterval(load, 5000);
     return sendJson(res, 400, { error: data.error || 'auth_failed', data });
   }
 
-  if (req.method === 'POST' && url.pathname === '/api/auth/token') {
-    const raw = await readBody(req);
-    let body; try { body = JSON.parse(raw); } catch { body = {}; }
-    const token = (body.token || '').trim();
-    if (!token) return sendJson(res, 400, { error: 'Token required' });
-    // verify
-    const me = await ymFetch('/account/status', { token });
-    if (me.status !== 200) return sendJson(res, 401, { error: 'Invalid token', detail: me.data });
-    stats.authLogins += 1;
-    writeSession(req, res, { access_token: token, token_type: 'manual', saved_at: Date.now(), pending: null });
-    return sendJson(res, 200, { ok: true, account: me.data?.result?.account || null });
-  }
 
   if (req.method === 'POST' && url.pathname === '/api/auth/logout') {
     clearSession(req, res); return sendJson(res, 200, { ok: true });
@@ -691,9 +785,21 @@ load(); setInterval(load, 5000);
 
   if (req.method === 'GET' && url.pathname === '/api/auth/status') {
     ensureSid(req, res);
-    const s = readSession(req);
+    let s = readSession(req);
+    // Bind restored cookie-only session to current sid so it survives future requests.
+    if (s?.access_token) {
+      const sid = getSid(req);
+      if (sid && !sessions.get(sid)?.access_token) writeSession(req, res, s);
+    }
     if (!s?.access_token) return sendJson(res, 200, { authorized: false });
-    const me = await ymFetch('/account/status', { session: s });
+    let me = await ymFetch('/account/status', { session: s });
+    if (me.status === 401 && s?.refresh_token) {
+      const refreshed = await refreshYandexToken(s);
+      if (refreshed?.access_token) {
+        s = writeSession(req, res, { ...s, ...refreshed, pending: null });
+        me = await ymFetch('/account/status', { session: s });
+      }
+    }
     if (me.status === 200) return sendJson(res, 200, { authorized: true, account: me.data?.result?.account || null, plus: me.data?.result?.plus || null });
     if (me.status === 401) { clearSession(req, res); return sendJson(res, 200, { authorized: false, expired: true }); }
     return sendJson(res, 200, { authorized: true, account: null, warn: me.status });
