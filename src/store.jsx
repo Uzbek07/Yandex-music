@@ -1,132 +1,106 @@
-﻿import React, { createContext, useContext, useEffect, useMemo, useRef, useState, useCallback } from 'react'
-import { authApi, ym, normalizeTrack, audioSrc, prefetchTrackDirect } from './api'
-import { createAudioFx, FX_MODES } from './audioFx'
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState, useCallback } from 'react'
+import { ym, audioSrc, prefetchTrackDirect } from './api.js'
+import { createAudioFx, FX_MODES } from './audioFx.js'
 
-const AuthCtx = createContext(null)
 const PlayerCtx = createContext(null)
+const AuthCtx = createContext(null)
 const ToastCtx = createContext(null)
 
-export function useAuth() { return useContext(AuthCtx) }
 export function usePlayer() { return useContext(PlayerCtx) }
+export function useAuth() { return useContext(AuthCtx) }
 export function useToast() { return useContext(ToastCtx) }
-
-export function ToastProvider({ children }) {
-  const [toast, setToast] = useState(null)
-  const show = useCallback((msg, kind='info') => {
-    setToast({ msg, kind, id: Date.now() })
-    setTimeout(() => setToast(t => (t && t.msg === msg ? null : t)), 2600)
-  }, [])
-  useEffect(() => {
-    const onToast = (e) => {
-      const d = e?.detail || {}
-      if (d.msg) show(d.msg, d.kind || 'info')
-    }
-    window.addEventListener('ym-toast', onToast)
-    return () => window.removeEventListener('ym-toast', onToast)
-  }, [show])
-  return <ToastCtx.Provider value={{ show }}>
-    {children}
-    {toast && <div className={`toast ${toast.kind==='error'?'toast-error':''}`}>{toast.msg}</div>}
-  </ToastCtx.Provider>
-}
-
-export function AuthProvider({ children }) {
-  const [status, setStatus] = useState('loading') // loading | authed | guest
-  const [account, setAccount] = useState(null)
-
-  const refresh = useCallback(async () => {
-    try {
-      const r = await authApi.status()
-      if (r.authorized) {
-        setAccount(r.account || null); setStatus('authed')
-        if (r.account?.uid) window.__YM_UID__ = r.account.uid
-      } else { setAccount(null); setStatus('guest') }
-      return r
-    } catch {
-      setAccount(null); setStatus('guest'); return { authorized:false }
-    }
-  }, [])
-
-  useEffect(() => { refresh() }, [refresh])
-
-  useEffect(() => {
-    if (status === 'authed' && account?.uid) window.__YM_UID__ = account.uid
-  }, [status, account])
-
-  useEffect(() => {
-    const onExp = () => { setAccount(null); setStatus('guest') }
-    window.addEventListener('ym-auth-expired', onExp)
-    return () => window.removeEventListener('ym-auth-expired', onExp)
-  }, [])
-
-  const logout = async () => {
-    await authApi.logout()
-    setAccount(null); setStatus('guest')
-  }
-
-  const value = useMemo(() => ({ status, account, setAccount, refresh, logout }), [status, account, refresh])
-  return <AuthCtx.Provider value={value}>{children}</AuthCtx.Provider>
-}
 
 function fmtTime(sec) {
   if (!isFinite(sec) || sec < 0) return '0:00'
   const m = Math.floor(sec / 60)
   const s = Math.floor(sec % 60)
-  return `${m}:${String(s).padStart(2,'0')}`
+  return `${m}:${String(s).padStart(2, '0')}`
 }
 
-const PLAYER_STATE_KEY = 'ym-player-state-v1'
-
-function loadPlayerState() {
-  try {
-    const raw = localStorage.getItem(PLAYER_STATE_KEY)
-    if (!raw) return null
-    const s = JSON.parse(raw)
-    if (!s || typeof s !== 'object') return null
-    return s
-  } catch {
-    return null
+function normalizeTrack(t) {
+  if (!t) return null
+  const id = t.id ?? t.trackId ?? t.realId
+  const artists = (t.artists || []).map(a => ({ id: a.id, name: a.name }))
+  const artistText = artists.map(a => a.name).join(', ') || t.artist || ''
+  const albums = (t.albums || []).map(a => ({ id: a.id, title: a.title }))
+  const coverUri = t.coverUri || t.ogImage || t.cover?.uri || (albums[0]?.coverUri) || ''
+  const cover = coverUri ? ('https://' + coverUri.replace('%%', '200x200')) : null
+  const coverBig = coverUri ? ('https://' + coverUri.replace('%%', '1000x1000')) : null
+  const duration = t.durationMs ? Math.round(t.durationMs / 1000) : (t.duration || 0)
+  return {
+    id, title: t.title || t.name || 'Без названия', artists, artistText, albums,
+    cover, coverBig, duration,
+    available: t.available !== false,
+    contentWarning: t.contentWarning,
+    lyricsAvailable: !!t.lyricsAvailable,
   }
+}
+
+const STORAGE_KEY = 'ym-player-state-v1'
+
+function readSaved() {
+  try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null') } catch { return null }
 }
 
 function savePlayerState(state) {
-  try { localStorage.setItem(PLAYER_STATE_KEY, JSON.stringify(state)) } catch {}
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)) } catch {}
 }
 
-// Перемешивание очереди (Fisher-Yates)
+// Перемешивание очереди (Fisher-Yates), чтобы shuffle реально менял порядок
 function shuffleArray(arr) {
-  const copy = [...arr]
-  for (let i = copy.length - 1; i > 0; i--) {
+  const a = arr.slice()
+  for (let i = a.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1))
-    ;[copy[i], copy[j]] = [copy[j], copy[i]]
+    ;[a[i], a[j]] = [a[j], a[i]]
   }
-  return copy
+  return a
+}
+
+function clamp(n, min, max) { return Math.min(max, Math.max(min, n)) }
+
+export function ToastProvider({ children }) {
+  const [toast, setToast] = useState(null)
+  useEffect(() => {
+    const onToast = (e) => {
+      const d = e?.detail || {}
+      if (!d.msg) return
+      setToast({ msg: d.msg, kind: d.kind || 'error' })
+      window.clearTimeout(onToast._t)
+      onToast._t = window.setTimeout(() => setToast(null), 5000)
+    }
+    window.addEventListener('ym-toast', onToast)
+    return () => { window.removeEventListener('ym-toast', onToast); window.clearTimeout(onToast._t) }
+  }, [])
+  const value = useMemo(() => ({
+    show: (msg, kind='error') => {
+      setToast({ msg, kind })
+      window.clearTimeout(value._t)
+      value._t = window.setTimeout(() => setToast(null), 5000)
+    }
+  }), [])
+  return (
+    <ToastCtx.Provider value={value}>
+      {children}
+      {toast ? <div className={`toast toast-${toast.kind}`}>{toast.msg}</div> : null}
+    </ToastCtx.Provider>
+  )
 }
 
 export function PlayerProvider({ children }) {
+  const savedRef = useRef(readSaved())
   const audioRef = useRef(null)
   const fxRef = useRef(null)
-  const savedRef = useRef(loadPlayerState())
-  const [fxMode, setFxModeState] = useState(() => {
-    const v = savedRef.current?.fxMode || localStorage.getItem('ym-fx')
-    return FX_MODES.some(m => m.id === v) ? v : 'off'
-  })
-  const fxModeRef = useRef(fxMode); fxModeRef.current = fxMode
-  const volumeRef = useRef(0.9)
-  const [current, setCurrent] = useState(() => savedRef.current?.current || null)
-  const [queue, setQueue] = useState(() => Array.isArray(savedRef.current?.queue) ? savedRef.current.queue : [])
-  const [index, setIndex] = useState(() => Number.isInteger(savedRef.current?.index) ? savedRef.current.index : -1)
+  const [current, setCurrent] = useState(null)
+  const [queue, setQueue] = useState([])
+  const [index, setIndex] = useState(-1)
   const [isPlaying, setIsPlaying] = useState(false)
   const [isBuffering, setIsBuffering] = useState(false)
-  const [progress, setProgress] = useState(() => Number(savedRef.current?.progress) || 0)
-  const [duration, setDuration] = useState(() => Number(savedRef.current?.duration) || 0)
-  const [volume, setVolume] = useState(() => {
-    const sv = Number(savedRef.current?.volume)
-    if (isFinite(sv)) return Math.min(1, Math.max(0, sv))
-    const v = parseFloat(localStorage.getItem('ym-volume')); return isFinite(v) ? Math.min(1, Math.max(0, v)) : 0.9
-  })
-  const [shuffle, setShuffle] = useState(() => !!savedRef.current?.shuffle)
-  const [repeat, setRepeat] = useState(() => !!savedRef.current?.repeat)
+  const [progress, setProgress] = useState(0)
+  const [duration, setDuration] = useState(0)
+  const [volume, setVolume] = useState(() => clamp(Number(localStorage.getItem('ym-volume')) || 0.9, 0, 1))
+  const [shuffle, setShuffle] = useState(() => readSaved()?.shuffle ?? false)
+  const [repeat, setRepeat] = useState(() => readSaved()?.repeat ?? false)
+  const [fxMode, setFxModeState] = useState(() => readSavedFxMode())
   const [likedIds, setLikedIds] = useState(() => {
     try { return new Set(JSON.parse(localStorage.getItem('ym-liked-ids')||'[]')) } catch { return new Set() }
   })
@@ -135,19 +109,24 @@ export function PlayerProvider({ children }) {
   const indexRef = useRef(index); indexRef.current = index
   const shuffleRef = useRef(shuffle); shuffleRef.current = shuffle
   const repeatRef = useRef(repeat); repeatRef.current = repeat
+  const fxModeRef = useRef(fxMode); fxModeRef.current = fxMode
+  const volumeRef = useRef(volume); volumeRef.current = volume
   const currentRef = useRef(current); currentRef.current = current
-  volumeRef.current = volume
-  const retryRef = useRef({ trackId: null, count: 0 })
-  const restoreAppliedRef = useRef(false)
   const playIndexRef = useRef(null)
   const playListRef = useRef(null)
+  const retryRef = useRef({ trackId: null, count: 0 })
+  const restoreAppliedRef = useRef(false)
   const startTimeoutRef = useRef(null)
 
+  function readSavedFxMode() {
+    try {
+      const v = localStorage.getItem('ym-fx')
+      return FX_MODES.some(m => m.id === v) ? v : 'off'
+    } catch { return 'off' }
+  }
+
   const clearStartTimeout = useCallback(() => {
-    if (startTimeoutRef.current) {
-      clearTimeout(startTimeoutRef.current)
-      startTimeoutRef.current = null
-    }
+    if (startTimeoutRef.current) { clearTimeout(startTimeoutRef.current); startTimeoutRef.current = null }
   }, [])
 
   const showToast = useCallback((msg, kind='error') => {
@@ -261,99 +240,50 @@ export function PlayerProvider({ children }) {
     }
     prefetchTrackDirect(t.id)
 
-    // Mobile Safari: avoid pause()+load() race; setting src is enough.
     const nextSrc = audioSrc(t.id)
     if (a.src !== nextSrc) {
       a.src = nextSrc
+      // Do NOT call a.load() here: on mobile Safari it can interrupt play() and cause AbortError.
     } else {
       try { a.currentTime = 0 } catch {}
     }
 
-    // Long load hint only (no pause, no auto-skip). Keep buffering state; nudge playback.
+    // Hint only (no pause, no auto-skip). Keep loading state visible.
     startTimeoutRef.current = setTimeout(() => {
       const aa = audioRef.current
       if (!aa) return
       if (String(currentRef.current?.id) !== String(t.id)) return
+      // If already playing/started, nothing to do.
       if (!aa.paused || aa.currentTime > 0) return
-      // Nudge: on some mobile browsers play() was interrupted and never recovered.
-      if (wantPlayingRef.current) {
-        try {
-          const p = aa.play()
-          if (p && typeof p.catch === 'function') p.catch(() => {})
-        } catch {}
-      }
-      // Keep isBuffering=true so UI doesn't look "paused/stopped" while still loading.
+      // Keep buffering indicator (do not make UI look paused/stopped).
       setIsBuffering(true)
-      showToast('???? ????? ???????????. ????????? ????????/????. ???? ?? ?????? ? ??????? Play.', 'error')
-
-      // One recovery attempt for the same track (no auto-skip). Helps when stream stalled.
-      if (wantPlayingRef.current && String(currentRef.current?.id) === String(t.id)) {
-        setTimeout(() => {
-          const a2 = audioRef.current
-          if (!a2 || String(currentRef.current?.id) !== String(t.id) || !wantPlayingRef.current) return
-          if (!a2.paused || a2.currentTime > 0) return
-          try {
-            a2.src = audioSrc(t.id)
-            const p2 = a2.play()
-            if (p2 && typeof p2.catch === 'function') p2.catch(() => {})
-          } catch {}
-        }, 2500)
-      }
+      showToast('Трек долго загружается. Проверьте интернет/вход. Когда загрузится — нажмите Play.', 'error')
     }, 10000)
 
-    const attemptPlay = (attempt = 0) => {
-      const aa = audioRef.current
-      if (!aa || String(currentRef.current?.id) !== String(t.id)) return
-      let p
-      try {
-        p = aa.play()
-      } catch (err) {
-        console.warn('Audio play threw', err)
-        const name = err?.name || ''
-        if (name === 'AbortError' && attempt < 3 && wantPlayingRef.current) {
-          setTimeout(() => attemptPlay(attempt + 1), 220)
-          return
-        }
+    // Must be called synchronously from a user gesture on mobile.
+    const p = a.play()
+    if (p && typeof p.catch === 'function') p.catch((err) => {
+      console.warn('Audio play failed', err)
+      const name = err?.name || ''
+      // AbortError is common on iOS when src changes. Don't loop retries (loses gesture).
+      if (name === 'AbortError') {
         clearStartTimeout()
+        // Don't force "paused" look; keep intent and let user tap Play if needed.
         setIsBuffering(false)
-        showToast('?? ??????? ????????? ???????????????. ??????? Play ??? ???.', 'error')
+        if (wantPlayingRef.current && String(currentRef.current?.id) === String(t.id)) {
+          showToast('Нажмите Play для запуска трека.', 'error')
+        }
         return
       }
-      if (p && typeof p.catch === 'function') p.catch((err) => {
-        console.warn('Audio play failed', err)
-        const name = err?.name || ''
-        // AbortError happens during source switches on mobile; retry same track.
-        if (name === 'AbortError') {
-          if (attempt < 3 && String(currentRef.current?.id) === String(t.id) && wantPlayingRef.current) {
-            setTimeout(() => attemptPlay(attempt + 1), 220)
-            return
-          }
-          // Retries exhausted (common on iOS) ? wait for canplay then try once.
-          if (wantPlayingRef.current && String(currentRef.current?.id) === String(t.id)) {
-            const onCan = () => {
-              aa.removeEventListener('canplay', onCan)
-              if (String(currentRef.current?.id) !== String(t.id) || !wantPlayingRef.current) return
-              const pp = aa.play()
-              if (pp && typeof pp.catch === 'function') pp.catch(() => {})
-            }
-            aa.addEventListener('canplay', onCan, { once: true })
-          }
-          // Keep buffering state if we still intend to play.
-          if (!wantPlayingRef.current) { clearStartTimeout(); setIsBuffering(false) }
-          return
-        }
-        clearStartTimeout()
-        setIsBuffering(false)
-        if (name === 'NotAllowedError') {
-          // Autoplay blocked on mobile track switches; require a tap.
-          wantPlayingRef.current = false
-          showToast('??????? Play ??? ??????? ????? (??????? ??????? ????????).', 'error')
-        } else {
-          showToast('?? ??????? ????????? ???????????????. ??????? Play ??? ???.', 'error')
-        }
-      })
-    }
-    attemptPlay(0)
+      clearStartTimeout()
+      setIsBuffering(false)
+      if (name === 'NotAllowedError') {
+        wantPlayingRef.current = false
+        showToast('Нажмите Play для запуска трека (браузер требует действие).', 'error')
+      } else {
+        showToast('Не удалось запустить воспроизведение. Нажмите Play ещё раз.', 'error')
+      }
+    })
 
     document.title = `${t.title} — ${t.artistText} | Моя Музыка`
     preloadNext(q, i)
@@ -404,54 +334,30 @@ export function PlayerProvider({ children }) {
       startTimeoutRef.current = setTimeout(() => {
         const aa = audioRef.current
         if (!aa) return
-        if (!aa.paused) return
-        // Keep loading/buffering state; nudge playback once (helps mobile Safari).
-        if (wantPlayingRef.current) {
-          try { const p = aa.play(); if (p && typeof p.catch === 'function') p.catch(() => {}) } catch {}
-        }
+        if (!aa.paused || aa.currentTime > 0) return
         setIsBuffering(true)
-        showToast('???? ????? ???????????. ????????? ????????/????. ???? ?? ?????? ? ??????? Play.', 'error')
+        showToast('Трек долго загружается. Проверьте интернет/вход. Если не начнёт — нажмите Play.', 'error')
       }, 10000)
 
-      const attemptPlay = (attempt = 0) => {
-        const aa = audioRef.current
-        if (!aa || !wantPlayingRef.current) return
-        let p
-        try { p = aa.play() } catch (err) {
-          console.warn('Audio play threw', err)
+      const p = a.play()
+      if (p && typeof p.catch === 'function') p.catch((err) => {
+        console.warn('Audio play failed', err)
+        const name = err?.name || ''
+        if (name === 'AbortError') {
           clearStartTimeout()
           setIsBuffering(false)
-          showToast('?? ??????? ????????? ???????????????. ??????? Play ??? ???.', 'error')
+          if (wantPlayingRef.current) showToast('Нажмите Play для запуска трека.', 'error')
           return
         }
-        if (p && typeof p.catch === 'function') p.catch((err) => {
-          console.warn('Audio play failed', err)
-          const name = err?.name || ''
-          if (name === 'AbortError') {
-            if (attempt < 3 && wantPlayingRef.current) { setTimeout(() => attemptPlay(attempt + 1), 220); return }
-            // Wait for media to become ready, then try once more.
-            if (wantPlayingRef.current) {
-              const onCan = () => {
-                aa.removeEventListener('canplay', onCan)
-                if (!wantPlayingRef.current || !aa.paused) return
-                const pp = aa.play()
-                if (pp && typeof pp.catch === 'function') pp.catch(() => {})
-              }
-              aa.addEventListener('canplay', onCan, { once: true })
-            }
-            return
-          }
-          clearStartTimeout()
-          setIsBuffering(false)
-          if (name === 'NotAllowedError') {
-            wantPlayingRef.current = false
-            showToast('??????? ???????????? ??????????. ??????? Play.', 'error')
-          } else {
-            showToast('?? ??????? ????????? ???????????????. ??????? Play ??? ???.', 'error')
-          }
-        })
-      }
-      attemptPlay(0)
+        clearStartTimeout()
+        setIsBuffering(false)
+        if (name === 'NotAllowedError') {
+          wantPlayingRef.current = false
+          showToast('Браузер заблокировал автозапуск. Нажмите Play.', 'error')
+        } else {
+          showToast('Не удалось запустить воспроизведение. Нажмите Play ещё раз.', 'error')
+        }
+      })
     } else {
       wantPlayingRef.current = false
       clearStartTimeout()
@@ -464,15 +370,13 @@ export function PlayerProvider({ children }) {
     // Real <audio> in DOM with playsinline is important for iOS/Safari background playback.
     const a = document.createElement('audio')
     a.preload = 'auto'
-    a.playsInline = true
     a.setAttribute('playsinline', '')
     a.setAttribute('webkit-playsinline', '')
-    a.controls = false
+    a.setAttribute('x-webkit-airplay', 'allow')
     a.style.display = 'none'
     document.body.appendChild(a)
     a.volume = volume
     audioRef.current = a
-    try { if (navigator.audioSession) navigator.audioSession.type = 'playback' } catch {}
 
     const onTime = () => setProgress(a.currentTime || 0)
     const onDur = () => setDuration(a.duration || 0)
@@ -486,25 +390,22 @@ export function PlayerProvider({ children }) {
       }
     }
     const onPause = () => {
-      // Safari/iOS may pause audio on background/interruption. If user didn't press pause, try to resume.
-      const aEl = audioRef.current
-      if (wantPlayingRef.current && aEl && aEl.src && !aEl.ended) {
-        setTimeout(() => {
-          const aa = audioRef.current
-          if (!aa || !wantPlayingRef.current || !aa.paused || !aa.src || aa.ended) return
-          try { if (navigator.audioSession) navigator.audioSession.type = 'playback' } catch {}
-          const p = aa.play()
-          if (p && typeof p.catch === 'function') p.catch(() => {})
-        }, 350)
-      } else {
-        setIsPlaying(false)
-      }
+      setIsPlaying(false)
       if ('mediaSession' in navigator) {
-        try { navigator.mediaSession.playbackState = wantPlayingRef.current ? 'playing' : 'paused' } catch {}
+        try { navigator.mediaSession.playbackState = 'paused' } catch {}
       }
     }
     const onWaiting = () => setIsBuffering(true)
-    const onCanPlay = () => setIsBuffering(false)
+    const onCanPlay = () => {
+      setIsBuffering(false)
+      // If playback was intended but still paused (mobile hiccup), try to resume.
+      const aa = audioRef.current
+      const cur = currentRef.current
+      if (!aa || !cur?.id || !wantPlayingRef.current) return
+      if (!aa.paused || aa.currentTime > 0) return
+      const p = aa.play()
+      if (p && typeof p.catch === 'function') p.catch(() => {})
+    }
     const onPlayingEv = () => { setIsBuffering(false); clearStartTimeout() }
     const onError = () => {
       const aa = audioRef.current
@@ -522,13 +423,10 @@ export function PlayerProvider({ children }) {
         setTimeout(() => {
           const a2 = audioRef.current
           if (!a2 || String(currentRef.current?.id) !== id) return
-          // retry same source without forcing load() (mobile Safari can throw AbortError)
+          // retry same source
+          try { a2.load() } catch {}
           const p = a2.play()
-          if (p && typeof p.catch === 'function') p.catch(() => {
-            try { a2.load() } catch {}
-            const p2 = a2.play()
-            if (p2 && typeof p2.catch === 'function') p2.catch(() => {})
-          })
+          if (p && typeof p.catch === 'function') p.catch(() => {})
         }, 700)
         return
       }
@@ -630,37 +528,13 @@ export function PlayerProvider({ children }) {
 
   useEffect(() => {
     const id = setInterval(() => { if (currentRef.current) persistState() }, 5000)
-
-    const resumeIfNeeded = () => {
-      const a = audioRef.current
-      if (!a || !wantPlayingRef.current) return
-      try { if (navigator.audioSession) navigator.audioSession.type = 'playback' } catch {}
-      if (fxModeRef.current !== 'off' && fxRef.current?.ctx?.state === 'suspended') {
-        try { fxRef.current.resume?.() } catch {}
-      }
-      if (a.paused && a.src && !a.ended) {
-        const p = a.play()
-        if (p && typeof p.catch === 'function') p.catch(() => {})
-      }
-    }
-
-    const onVis = () => {
-      if (document.visibilityState === 'hidden') { persistState(); return }
-      if (document.visibilityState === 'visible') resumeIfNeeded()
-    }
-    const onPageShow = () => resumeIfNeeded()
-    const onFocus = () => resumeIfNeeded()
+    const onVis = () => { if (document.visibilityState === 'hidden') persistState() }
     const onBeforeUnload = () => persistState()
-
     window.addEventListener('beforeunload', onBeforeUnload)
-    window.addEventListener('pageshow', onPageShow)
-    window.addEventListener('focus', onFocus)
     document.addEventListener('visibilitychange', onVis)
     return () => {
       clearInterval(id)
       window.removeEventListener('beforeunload', onBeforeUnload)
-      window.removeEventListener('pageshow', onPageShow)
-      window.removeEventListener('focus', onFocus)
       document.removeEventListener('visibilitychange', onVis)
     }
   }, [persistState])
@@ -716,3 +590,64 @@ export function PlayerProvider({ children }) {
   return <PlayerCtx.Provider value={value}>{children}</PlayerCtx.Provider>
 }
 
+export function AuthProvider({ children }) {
+  const [status, setStatus] = useState('loading') // loading | anon | authed
+  const [account, setAccount] = useState(null)
+  const [pending, setPending] = useState(null)
+  const pollRef = useRef(null)
+
+  const refresh = useCallback(async () => {
+    try {
+      const s = await ym.get('/auth/status')
+      if (s.authorized) {
+        setAccount(s.account || null)
+        if (s.account?.uid) window.__YM_UID__ = s.account.uid
+        setStatus('authed')
+        setPending(null)
+      } else {
+        setAccount(null); setStatus('anon')
+        setPending(s.pendingInfo || null)
+      }
+      return s
+    } catch (e) {
+      setStatus('anon'); setAccount(null); return null
+    }
+  }, [])
+
+  useEffect(() => { refresh() }, [refresh])
+
+  useEffect(() => {
+    if (status !== 'anon') return
+    if (!pending?.user_code) { if (pollRef.current) { clearInterval(pollRef.current); pollRef.current=null } return }
+    if (pollRef.current) return
+    pollRef.current = setInterval(async () => {
+      try {
+        const r = await ym.post('/auth/poll')
+        if (r.ok) { clearInterval(pollRef.current); pollRef.current=null; await refresh() }
+      } catch (e) {
+        // 400 = expired -> stop and clear
+        if (e.status === 400) { clearInterval(pollRef.current); pollRef.current=null; setPending(null); }
+      }
+    }, 5500)
+    return () => { if (pollRef.current) { clearInterval(pollRef.current); pollRef.current=null } }
+  }, [status, pending?.user_code, refresh])
+
+  const startDevice = useCallback(async () => {
+    const r = await ym.post('/auth/start')
+    setPending({ user_code: r.user_code, verification_url: r.verification_url })
+    return r
+  }, [])
+
+  const setToken = useCallback(async (token) => {
+    const r = await ym.post('/auth/token', { token })
+    await refresh(); return r
+  }, [refresh])
+
+  const logout = useCallback(async () => {
+    try { await ym.post('/auth/logout') } catch {}
+    setAccount(null); setStatus('anon'); setPending(null)
+  }, [])
+
+  const value = useMemo(() => ({ status, account, pending, refresh, startDevice, setToken, logout }), [status, account, pending, refresh, startDevice, setToken, logout])
+  return <AuthCtx.Provider value={value}>{children}</AuthCtx.Provider>
+}

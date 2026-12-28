@@ -504,16 +504,29 @@ async function proxyAudio(req, res, targetUrl, depth = 0) {
   headers['User-Agent'] = 'Mozilla/5.0';
   headers['Accept'] = '*/*';
   const opts = { method: req.method === 'HEAD' ? 'HEAD' : 'GET', hostname: u.hostname, port: u.port || (u.protocol === 'https:' ? 443 : 80), path: u.pathname + u.search, headers };
+
+  let upstream = null;
+  let settled = false;
+  const cleanup = () => {
+    try { upstream?.destroy(); } catch {}
+    try { r.destroy(); } catch {}
+  };
+
   const r = lib.request(opts, (up) => {
+    upstream = up;
+    // Stop connect/header timeout; audio streaming can be long-lived.
+    r.setTimeout(0);
+
     if ([301, 302, 303, 307, 308].includes(up.statusCode) && up.headers.location) {
       const next = new URL(up.headers.location, targetUrl).toString();
       up.resume();
       proxyAudio(req, res, next, depth + 1).catch(() => {
         if (!res.headersSent) sendJson(res, 502, { error: 'Redirect failed' });
-        else res.destroy();
+        else try { res.destroy(); } catch {}
       });
       return;
     }
+
     const outHeaders = {
       'content-type': up.headers['content-type'] || 'audio/mpeg',
       'accept-ranges': up.headers['accept-ranges'] || 'bytes',
@@ -522,11 +535,28 @@ async function proxyAudio(req, res, targetUrl, depth = 0) {
     if (up.headers['content-length']) outHeaders['content-length'] = up.headers['content-length'];
     if (up.headers['content-range']) outHeaders['content-range'] = up.headers['content-range'];
     res.writeHead(up.statusCode || 200, outHeaders);
+
     if (req.method === 'HEAD') { up.resume(); res.end(); return; }
+
+    // If client disconnects, stop upstream.
+    req.on('close', cleanup);
+    res.on('close', () => { if (!res.writableEnded) cleanup(); });
+
+    up.on('error', (e) => {
+      if (!settled && !res.headersSent) sendJson(res, 502, { error: e.message || 'Upstream error' });
+      else { try { res.destroy(); } catch {} }
+    });
+    up.on('end', () => { settled = true; });
+
     up.pipe(res);
   });
-  r.on('error', (e) => { if (!res.headersSent) sendJson(res, 502, { error: e.message }); else res.destroy(); });
-  r.setTimeout(15000, () => r.destroy(new Error('Upstream audio timeout')));
+
+  // Timeout only for connection/headers, not for streaming body.
+  r.setTimeout(20000, () => r.destroy(new Error('Upstream audio timeout')));
+  r.on('error', (e) => {
+    if (!res.headersSent) sendJson(res, 502, { error: e.message });
+    else { try { res.destroy(); } catch {} }
+  });
   r.end();
 }
 
