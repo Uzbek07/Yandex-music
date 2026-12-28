@@ -19,10 +19,13 @@ const CLIENT_ID = process.env.YM_CLIENT_ID || '23cabbbdc6cd418abb4b39c32c41195d'
 const CLIENT_SECRET = process.env.YM_CLIENT_SECRET || '53bc75238f0c4d08a118e51fe9203300';
 const DEVICE_NAME = 'MusicDesktop';
 
-// Per-user sessions (in-memory). Each browser gets its own Yandex account session.
+// Per-user sessions. Each browser gets its own Yandex account session.
+// In-memory cache for speed + signed auth cookie for persistence across Render restarts/sleep.
 const sessions = new Map(); // sid -> { access_token, refresh_token?, token_type?, saved_at?, account?, pending? }
 const SID_COOKIE = 'ym_sid';
+const AUTH_COOKIE = 'ym_auth';
 const SID_MAX_AGE = 60 * 60 * 24 * 365 * 5; // 5 years
+const SESSION_SECRET = process.env.SESSION_SECRET || process.env.YM_SESSION_SECRET || CLIENT_SECRET || 'ym-local-session-secret';
 
 // Simple in-memory usage stats (resets on restart/redeploy).
 const stats = {
@@ -134,14 +137,83 @@ function getSid(req) {
   return null;
 }
 
+function appendSetCookie(res, value) {
+  const prev = res.getHeader('Set-Cookie');
+  if (!prev) { res.setHeader('Set-Cookie', value); return; }
+  if (Array.isArray(prev)) { res.setHeader('Set-Cookie', [...prev, value]); return; }
+  res.setHeader('Set-Cookie', [prev, value]);
+}
+
+function cookieSecure() {
+  return process.env.NODE_ENV === 'production' ? '; Secure' : '';
+}
+
 function setSidCookie(res, sid) {
-  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
-  res.setHeader('Set-Cookie', `${SID_COOKIE}=${encodeURIComponent(sid)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SID_MAX_AGE}${secure}`);
+  appendSetCookie(res, `${SID_COOKIE}=${encodeURIComponent(sid)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SID_MAX_AGE}${cookieSecure()}`);
 }
 
 function clearSidCookie(res) {
-  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
-  res.setHeader('Set-Cookie', `${SID_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure}`);
+  appendSetCookie(res, `${SID_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${cookieSecure()}`);
+}
+
+function b64urlEncode(buf) { return Buffer.from(buf).toString('base64url'); }
+function b64urlDecode(str) { return Buffer.from(str, 'base64url'); }
+
+function signSessionPayload(payloadB64) {
+  return crypto.createHmac('sha256', SESSION_SECRET).update(payloadB64).digest('base64url');
+}
+
+function encodeAuthCookie(session) {
+  const payload = {
+    access_token: session?.access_token || '',
+    refresh_token: session?.refresh_token || null,
+    token_type: session?.token_type || 'bearer',
+    saved_at: session?.saved_at || Date.now(),
+  };
+  if (!payload.access_token) return '';
+  const payloadB64 = b64urlEncode(JSON.stringify(payload));
+  const sig = signSessionPayload(payloadB64);
+  return `${payloadB64}.${sig}`;
+}
+
+function decodeAuthCookie(raw) {
+  if (!raw || typeof raw !== 'string') return null;
+  const dot = raw.lastIndexOf('.');
+  if (dot <= 0) return null;
+  const payloadB64 = raw.slice(0, dot);
+  const sig = raw.slice(dot + 1);
+  let expected;
+  try { expected = signSessionPayload(payloadB64); } catch { return null; }
+  try {
+    const a = Buffer.from(sig);
+    const b = Buffer.from(expected);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  } catch { return null; }
+  try {
+    const data = JSON.parse(b64urlDecode(payloadB64).toString('utf-8'));
+    if (!data?.access_token || typeof data.access_token !== 'string') return null;
+    return {
+      access_token: data.access_token,
+      refresh_token: data.refresh_token || null,
+      token_type: data.token_type || 'bearer',
+      saved_at: data.saved_at || Date.now(),
+    };
+  } catch { return null; }
+}
+
+function setAuthCookie(res, session) {
+  const value = encodeAuthCookie(session);
+  if (!value) { clearAuthCookie(res); return; }
+  appendSetCookie(res, `${AUTH_COOKIE}=${encodeURIComponent(value)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SID_MAX_AGE}${cookieSecure()}`);
+}
+
+function clearAuthCookie(res) {
+  appendSetCookie(res, `${AUTH_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${cookieSecure()}`);
+}
+
+function readAuthCookie(req) {
+  const cookies = parseCookies(req);
+  return decodeAuthCookie(cookies[AUTH_COOKIE] || '');
 }
 
 function ensureSid(req, res) {
@@ -162,25 +234,38 @@ function readSession(req) {
   if (sid) {
     const s = sessions.get(sid);
     if (s?.access_token) return s;
+    // Restore from signed cookie after server restart (Render free sleep/redeploy).
+    const restored = readAuthCookie(req);
+    if (restored?.access_token) {
+      const merged = { ...(s || {}), ...restored };
+      sessions.set(sid, merged);
+      return merged;
+    }
     // Env token fallback (single-user/local override) only when no personal session
     if (process.env.YM_ACCESS_TOKEN) return { access_token: process.env.YM_ACCESS_TOKEN, token_type: 'env' };
     return s || null;
   }
+  // No known sid yet (fresh process) but browser may still have auth cookie.
+  const restored = readAuthCookie(req);
+  if (restored?.access_token) return restored;
   if (process.env.YM_ACCESS_TOKEN) return { access_token: process.env.YM_ACCESS_TOKEN, token_type: 'env' };
   return null;
 }
 
 function writeSession(req, res, patch) {
   const sid = ensureSid(req, res);
-  const prev = sessions.get(sid) || {};
+  const prev = sessions.get(sid) || readAuthCookie(req) || {};
   const next = { ...prev, ...patch };
   sessions.set(sid, next);
+  if (next.access_token) setAuthCookie(res, next);
+  else clearAuthCookie(res);
   return next;
 }
 
 function clearSession(req, res) {
   const sid = getSid(req);
   if (sid) sessions.delete(sid);
+  clearAuthCookie(res);
   clearSidCookie(res);
 }
 
