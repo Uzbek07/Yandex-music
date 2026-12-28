@@ -459,7 +459,9 @@ async function resolveDirectLink(trackId, session = null) {
 
 async function getDirectLink(trackId, { force = false, session = null } = {}) {
   const key = String(trackId);
-  if (!force) {
+  if (force) {
+    directLinkCache.delete(key);
+  } else {
     const cached = getCachedDirectLink(key);
     if (cached) return { url: cached.url, codec: cached.codec, bitrate: cached.bitrate, cached: true };
   }
@@ -933,7 +935,7 @@ load(); setInterval(load, 5000);
       if (r.error || !r.url) return sendJson(res, r.status || 502, r || { error: 'No url' });
       return await proxyAudio(req, res, r.url);
     } catch (e) {
-      // If cached direct URL went stale, retry once with a fresh link.
+      // Force refresh direct link
       try {
         const fresh = await getDirectLink(trackId, { force: true, session: s });
         if (!fresh.error && fresh.url) return await proxyAudio(req, res, fresh.url);
