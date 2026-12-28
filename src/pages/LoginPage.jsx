@@ -139,11 +139,6 @@ export default function LoginPage() {
               <a className="btn btn-primary btn-wide" href={verifyUrl} target="_blank" rel="noreferrer">
                 <ExternalLink size={18} /> Открыть вход в Яндексе
               </a>
-              {code && (
-                <div style={{marginTop:12, color:'var(--muted)', fontSize:12, lineHeight:1.6}}>
-                  Если Яндекс попросит код подтверждения: <span style={{color:'var(--text)', fontWeight:700, letterSpacing:'0.08em'}}>{code}</span>
-                </div>
-              )}
               <div style={{marginTop:10, color:'var(--muted)', fontSize:12}}>
                 После подтверждения вход завершится автоматически.
               </div>
