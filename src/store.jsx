@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState, useCallback } from 'react'
-import { ym, audioSrc, prefetchTrackDirect } from './api.js'
+import { ym, authApi, audioSrc, prefetchTrackDirect } from './api.js'
 import { createAudioFx, FX_MODES } from './audioFx.js'
 
 const PlayerCtx = createContext(null)
@@ -593,21 +593,16 @@ export function PlayerProvider({ children }) {
 export function AuthProvider({ children }) {
   const [status, setStatus] = useState('loading') // loading | anon | authed
   const [account, setAccount] = useState(null)
-  const [pending, setPending] = useState(null)
-  const pollRef = useRef(null)
-
   const refresh = useCallback(async () => {
     try {
-      const s = await ym.get('/auth/status')
-      if (s.authorized) {
+      const s = await authApi.status()
+      if (s?.authorized) {
         setAccount(s.account || null)
         if (s.account?.uid) window.__YM_UID__ = s.account.uid
         setStatus('authed')
-        setPending(null)
-      } else {
-        setAccount(null); setStatus('anon')
-        setPending(s.pendingInfo || null)
+        return s
       }
+      setAccount(null); setStatus('anon')
       return s
     } catch (e) {
       setStatus('anon'); setAccount(null); return null
@@ -616,38 +611,23 @@ export function AuthProvider({ children }) {
 
   useEffect(() => { refresh() }, [refresh])
 
+  // Refresh auth status when tab/window regains focus (e.g. after completing Yandex login in another tab)
   useEffect(() => {
-    if (status !== 'anon') return
-    if (!pending?.user_code) { if (pollRef.current) { clearInterval(pollRef.current); pollRef.current=null } return }
-    if (pollRef.current) return
-    pollRef.current = setInterval(async () => {
-      try {
-        const r = await ym.post('/auth/poll')
-        if (r.ok) { clearInterval(pollRef.current); pollRef.current=null; await refresh() }
-      } catch (e) {
-        // 400 = expired -> stop and clear
-        if (e.status === 400) { clearInterval(pollRef.current); pollRef.current=null; setPending(null); }
-      }
-    }, 5500)
-    return () => { if (pollRef.current) { clearInterval(pollRef.current); pollRef.current=null } }
-  }, [status, pending?.user_code, refresh])
-
-  const startDevice = useCallback(async () => {
-    const r = await ym.post('/auth/start')
-    setPending({ user_code: r.user_code, verification_url: r.verification_url })
-    return r
-  }, [])
-
-  const setToken = useCallback(async (token) => {
-    const r = await ym.post('/auth/token', { token })
-    await refresh(); return r
+    const onFocus = () => { refresh() }
+    const onVis = () => { if (document.visibilityState === 'visible') refresh() }
+    window.addEventListener('focus', onFocus)
+    document.addEventListener('visibilitychange', onVis)
+    return () => {
+      window.removeEventListener('focus', onFocus)
+      document.removeEventListener('visibilitychange', onVis)
+    }
   }, [refresh])
 
   const logout = useCallback(async () => {
-    try { await ym.post('/auth/logout') } catch {}
-    setAccount(null); setStatus('anon'); setPending(null)
+    try { await authApi.logout() } catch {}
+    setAccount(null); setStatus('anon')
   }, [])
 
-  const value = useMemo(() => ({ status, account, pending, refresh, startDevice, setToken, logout }), [status, account, pending, refresh, startDevice, setToken, logout])
+  const value = useMemo(() => ({ status, account, refresh, logout }), [status, account, refresh, logout])
   return <AuthCtx.Provider value={value}>{children}</AuthCtx.Provider>
 }
