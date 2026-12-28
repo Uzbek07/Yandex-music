@@ -593,16 +593,19 @@ export function PlayerProvider({ children }) {
 export function AuthProvider({ children }) {
   const [status, setStatus] = useState('loading') // loading | anon | authed
   const [account, setAccount] = useState(null)
+  const [pendingCode, setPendingCode] = useState(null)
   const refresh = useCallback(async () => {
     try {
       const s = await authApi.status()
       if (s?.authorized) {
         setAccount(s.account || null)
+        setPendingCode(null)
         if (s.account?.uid) window.__YM_UID__ = s.account.uid
         setStatus('authed')
         return s
       }
       setAccount(null); setStatus('anon')
+      setPendingCode(s?.pendingInfo?.user_code || null)
       return s
     } catch (e) {
       setStatus('anon'); setAccount(null); return null
@@ -611,21 +614,41 @@ export function AuthProvider({ children }) {
 
   useEffect(() => { refresh() }, [refresh])
 
-  // Refresh auth status when tab/window regains focus (e.g. after completing Yandex login in another tab)
+  // Refresh auth status when tab/window regains focus (important on phones: Yandex may open in another tab/app)
   useEffect(() => {
     const onFocus = () => { refresh() }
     const onVis = () => { if (document.visibilityState === 'visible') refresh() }
     window.addEventListener('focus', onFocus)
+    window.addEventListener('pageshow', onFocus)
     document.addEventListener('visibilitychange', onVis)
     return () => {
       window.removeEventListener('focus', onFocus)
+      window.removeEventListener('pageshow', onFocus)
       document.removeEventListener('visibilitychange', onVis)
     }
   }, [refresh])
 
+  // Complete device authorization automatically even if the user left our tab to confirm in Yandex
+  useEffect(() => {
+    if (status !== 'anon' || !pendingCode) return
+    let dead = false
+    const tick = async () => {
+      try {
+        const r = await authApi.poll()
+        if (dead) return
+        if (r?.ok) { setPendingCode(null); await refresh() }
+      } catch (e) {
+        if (dead) return
+        if (e?.status === 400) { setPendingCode(null); await refresh() }
+      }
+    }
+    const id = setInterval(tick, 4000)
+    return () => { dead = true; clearInterval(id) }
+  }, [status, pendingCode, refresh])
+
   const logout = useCallback(async () => {
     try { await authApi.logout() } catch {}
-    setAccount(null); setStatus('anon')
+    setAccount(null); setStatus('anon'); setPendingCode(null)
   }, [])
 
   const value = useMemo(() => ({ status, account, refresh, logout }), [status, account, refresh, logout])

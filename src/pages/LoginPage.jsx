@@ -66,7 +66,7 @@ export default function LoginPage() {
         if (r?.ok) { setPhase('ok'); await refresh(); window.location.href = '/' }
       } catch (e) {
         if (dead) return
-        if (e?.status === 400) {
+        if (e?.status === 400 && e?.data?.error !== 'No pending auth') {
           setPhase('idle')
           setCode('')
           setErr('Время подтверждения истекло. Нажмите кнопку ещё раз.')
@@ -99,7 +99,15 @@ export default function LoginPage() {
       if (codeVal) {
         try { navigator.clipboard?.writeText(codeVal).catch(() => {}) } catch {}
       }
-      window.open(url, '_blank', 'noopener')
+      const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '')
+      if (isMobile) {
+        // On phones window.open after await is often blocked; navigate in the same tab.
+        // AuthProvider will finish login automatically once we return from Yandex.
+        window.location.href = url
+        return
+      }
+      const win = window.open(url, '_blank', 'noopener')
+      if (!win) setErr('Браузер заблокировал новое окно — нажмите кнопку «Открыть вход в Яндексе» ниже.')
     } catch (e) {
       setErr(e?.message || 'Не удалось начать вход')
       setPhase('idle')

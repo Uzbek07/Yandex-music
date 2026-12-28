@@ -851,7 +851,13 @@ load(); setInterval(load, 5000);
       const sid = getSid(req);
       if (sid && !sessions.get(sid)?.access_token) writeSession(req, res, s);
     }
-    if (!s?.access_token) return sendJson(res, 200, { authorized: false });
+    if (!s?.access_token) {
+      const p = s?.pending;
+      const pendingInfo = (p && p.started_at && (Date.now() - p.started_at) < (p.expires_in || 300) * 1000)
+        ? { user_code: p.user_code, verification_url: p.verification_url }
+        : null;
+      return sendJson(res, 200, { authorized: false, pendingInfo });
+    }
     let me = await ymFetch('/account/status', { session: s });
     if (me.status === 401 && s?.refresh_token) {
       const refreshed = await refreshYandexToken(s);
