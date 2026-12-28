@@ -15,15 +15,19 @@ const PORT = Number(process.env.PORT || 8787);
 const YM_API = 'https://api.music.yandex.net';
 const OAUTH = 'https://oauth.yandex.ru';
 // Official public client_id/secret used by Yandex Music (device flow) - same as MarshalX/yandex-music-api
-const CLIENT_ID = process.env.YM_CLIENT_ID || '23cabbbdc6cd418abb4b39c32c41195d';
-const CLIENT_SECRET = process.env.YM_CLIENT_SECRET || '53bc75238f0c4d08a118e51fe9203300';
+// Keep these dedicated to device flow so a custom OAuth app's env vars never break it.
+const DEVICE_CLIENT_ID = '23cabbbdc6cd418abb4b39c32c41195d';
+const DEVICE_CLIENT_SECRET = '53bc75238f0c4d08a118e51fe9203300';
+const CLIENT_ID = process.env.YM_CLIENT_ID || DEVICE_CLIENT_ID;
+const CLIENT_SECRET = process.env.YM_CLIENT_SECRET || DEVICE_CLIENT_SECRET;
 const DEVICE_NAME = 'MusicDesktop';
 // Optional. Leave empty to use scopes configured in Yandex OAuth app (avoids invalid_scope).
 // Example: YM_OAUTH_SCOPES="login:info login:email"
 const OAUTH_SCOPES = (process.env.YM_OAUTH_SCOPES || '').trim();
-// Default to device flow: works with the built-in Yandex Music client (no custom OAuth app / redirect URI needed).
-// Set YM_AUTH_MODE=oauth + YM_CLIENT_ID + YM_CLIENT_SECRET + YM_REDIRECT_URI to use true redirect OAuth.
-const AUTH_MODE = (process.env.YM_AUTH_MODE || 'device').toLowerCase();
+// Default to device flow: works with the built-in Yandex Music client (no custom OAuth app / redirect URI needed)
+// and grants full Music API access. Redirect OAuth is opt-in only (YM_FORCE_OAUTH=1) because custom OAuth apps
+// usually cannot access the Yandex Music API even when Yandex login succeeds.
+const AUTH_MODE = (process.env.YM_FORCE_OAUTH === '1' || process.env.YM_FORCE_OAUTH === 'true') ? 'oauth' : 'device';
 
 // Per-user sessions. Each browser gets its own Yandex account session.
 // In-memory cache for speed + signed auth cookie for persistence across Render restarts/sleep.
@@ -354,23 +358,32 @@ function requestUrl(urlStr, { method='GET', headers={}, body=null, redirect=true
 async function refreshYandexToken(session) {
   const rt = session?.refresh_token;
   if (!rt) return null;
-  const body = new URLSearchParams({
-    grant_type: 'refresh_token',
-    refresh_token: rt,
-    client_id: CLIENT_ID,
-    client_secret: CLIENT_SECRET,
-  }).toString();
-  const r = await requestUrl(`${OAUTH}/token`, { method:'POST', headers:{'content-type':'application/x-www-form-urlencoded'}, body: Buffer.from(body) });
-  let data = {};
-  try { data = JSON.parse(r.body.toString('utf-8')); } catch { data = {}; }
-  if (r.status === 200 && data.access_token) {
-    return {
-      access_token: data.access_token,
-      refresh_token: data.refresh_token || rt,
-      expires_in: data.expires_in || null,
-      token_type: data.token_type || session.token_type || 'bearer',
-      saved_at: Date.now(),
-    };
+  const pairs = [
+    [DEVICE_CLIENT_ID, DEVICE_CLIENT_SECRET],
+    [CLIENT_ID, CLIENT_SECRET],
+  ];
+  const seen = new Set();
+  for (const [cid, csec] of pairs) {
+    if (seen.has(cid)) continue;
+    seen.add(cid);
+    const body = new URLSearchParams({
+      grant_type: 'refresh_token',
+      refresh_token: rt,
+      client_id: cid,
+      client_secret: csec,
+    }).toString();
+    const r = await requestUrl(`${OAUTH}/token`, { method:'POST', headers:{'content-type':'application/x-www-form-urlencoded'}, body: Buffer.from(body) });
+    let data = {};
+    try { data = JSON.parse(r.body.toString('utf-8')); } catch { data = {}; }
+    if (r.status === 200 && data.access_token) {
+      return {
+        access_token: data.access_token,
+        refresh_token: data.refresh_token || rt,
+        expires_in: data.expires_in || null,
+        token_type: data.token_type || session.token_type || 'bearer',
+        saved_at: Date.now(),
+      };
+    }
   }
   return null;
 }
@@ -748,11 +761,13 @@ load(); setInterval(load, 5000);
     clearOauthStateCookie(res);
     if (err) {
       const msg = encodeURIComponent(err);
+      if (err !== 'access_denied') setDeviceFallbackCookie(res);
       res.writeHead(302, { Location: `/login?auth_error=${msg}` });
       res.end();
       return true;
     }
     if (!code || !state || !expectedState || state !== expectedState) {
+      setDeviceFallbackCookie(res);
       res.writeHead(302, { Location: '/login?auth_error=state_mismatch' });
       res.end();
       return true;
@@ -786,6 +801,7 @@ load(); setInterval(load, 5000);
       return true;
     }
     const msg = encodeURIComponent(data.error_description || data.error || 'oauth_failed');
+    setDeviceFallbackCookie(res);
     res.writeHead(302, { Location: `/login?auth_error=${msg}` });
     res.end();
     return true;
@@ -795,7 +811,7 @@ load(); setInterval(load, 5000);
   if (req.method === 'POST' && url.pathname === '/api/auth/start') {
     ensureSid(req, res);
     const deviceId = 'desktop-' + crypto.randomBytes(5).toString('hex');
-    const body = new URLSearchParams({ client_id: CLIENT_ID, device_id: deviceId, device_name: DEVICE_NAME }).toString();
+    const body = new URLSearchParams({ client_id: DEVICE_CLIENT_ID, device_id: deviceId, device_name: DEVICE_NAME }).toString();
     const r = await requestUrl(`${OAUTH}/device/code`, { method:'POST', headers:{'content-type':'application/x-www-form-urlencoded'}, body: Buffer.from(body) });
     const data = JSON.parse(r.body.toString('utf-8'));
     if (r.status !== 200) return sendJson(res, r.status, data);
@@ -808,7 +824,7 @@ load(); setInterval(load, 5000);
     const s = readSession(req);
     const p = s?.pending;
     if (!p) return sendJson(res, 400, { error: 'No pending auth' });
-    const body = new URLSearchParams({ grant_type:'device_code', code: p.device_code, client_id: CLIENT_ID, client_secret: CLIENT_SECRET }).toString();
+    const body = new URLSearchParams({ grant_type:'device_code', code: p.device_code, client_id: DEVICE_CLIENT_ID, client_secret: DEVICE_CLIENT_SECRET }).toString();
     const r = await requestUrl(`${OAUTH}/token`, { method:'POST', headers:{'content-type':'application/x-www-form-urlencoded'}, body: Buffer.from(body) });
     const data = JSON.parse(r.body.toString('utf-8'));
     if (data.access_token) {
