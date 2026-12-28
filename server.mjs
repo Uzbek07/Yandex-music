@@ -761,6 +761,15 @@ load(); setInterval(load, 5000);
     let data = {};
     try { data = JSON.parse(r.body.toString('utf-8')); } catch { data = { error: 'bad_token_response' }; }
     if (r.status === 200 && data.access_token) {
+      const me = await ymFetch('/account/status', { token: data.access_token });
+      if (me.status !== 200) {
+        // Custom OAuth app can login to Yandex passport but may not be allowed to access Yandex Music API.
+        // Fall back to device flow for full Music API access (no manual token/code entry in the UI).
+        clearSession(req, res);
+        res.writeHead(302, { Location: '/login?auth_error=music_api_denied&fallback=device' });
+        res.end();
+        return true;
+      }
       stats.authLogins += 1;
       writeSession(req, res, { access_token: data.access_token, refresh_token: data.refresh_token || null, expires_in: data.expires_in || null, token_type: data.token_type || 'bearer', saved_at: Date.now(), pending: null });
       res.writeHead(302, { Location: '/' });

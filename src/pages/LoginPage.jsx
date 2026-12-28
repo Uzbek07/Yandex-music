@@ -24,8 +24,10 @@ export default function LoginPage() {
         state_mismatch: 'Не удалось подтвердить вход. Попробуйте ещё раз.',
         invalid_grant: 'Код входа устарел. Попробуйте ещё раз.',
         oauth_not_configured: 'Прямой вход по кнопке пока не настроен на сервере. Используйте вход по подтверждению ниже.',
+        music_api_denied: 'Ваше OAuth-приложение не имеет доступа к Яндекс.Музыке. Переключились на вход через подтверждение Яндекса (код вводить вручную не нужно).',
       }
       setErr(map[e] || `Не удалось войти: ${decodeURIComponent(e)}`)
+      if (params.get('fallback') === 'device') setMode('device')
       try {
         const url = new URL(window.location.href)
         url.searchParams.delete('auth_error')
