@@ -243,7 +243,7 @@ export function PlayerProvider({ children }) {
     const nextSrc = audioSrc(t.id)
     if (a.src !== nextSrc) {
       a.src = nextSrc
-      // Do NOT call a.load() here: on mobile Safari it can interrupt play() and cause AbortError.
+      try { a.load() } catch {}
     } else {
       try { a.currentTime = 0 } catch {}
     }
@@ -323,7 +323,7 @@ export function PlayerProvider({ children }) {
       wantPlayingRef.current = true
       if (!a.src && t?.id) {
         a.src = audioSrc(t.id)
-        // don't call load() here; can cause AbortError on mobile
+        try { a.load() } catch {}
       }
       if (fxModeRef.current !== 'off') {
         const fx = ensureFx(true)
