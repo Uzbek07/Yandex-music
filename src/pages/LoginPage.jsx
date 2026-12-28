@@ -20,10 +20,10 @@ export default function LoginPage() {
     const e = params.get('auth_error')
     if (e) {
       const map = {
-        access_denied: 'Вход отменён. Попробуйте ещё раз.',
-        state_mismatch: 'Не удалось подтвердить вход. Попробуйте ещё раз.',
-        invalid_grant: 'Код входа устарел. Попробуйте ещё раз.',
-        oauth_not_configured: 'Прямой вход по кнопке пока не настроен на сервере. Используйте вход по подтверждению ниже.',
+        access_denied: 'В доступе отказано. Пожалуйста, попробуйте снова.',
+        state_mismatch: 'Ошибка безопасности сессии. Пожалуйста, попробуйте снова.',
+        invalid_grant: 'Код авторизации истёк. Пожалуйста, попробуйте снова.',
+        oauth_not_configured: 'Прямой вход по кнопке пока не настроен на сервере.',
         music_api_denied: 'Ваше OAuth-приложение не имеет доступа к Яндекс.Музыке. Переключились на вход через подтверждение Яндекса (код вводить вручную не нужно).',
       }
       setErr(map[e] || `Не удалось войти: ${decodeURIComponent(e)}`)
@@ -63,10 +63,21 @@ export default function LoginPage() {
       try {
         const r = await authApi.poll()
         if (dead) return
-        if (r?.ok) { setPhase('ok'); await refresh(); window.location.href = '/' }
+        if (r?.ok) {
+          setPhase('ok')
+          await refresh()
+          window.location.href = '/'
+        }
       } catch (e) {
         if (dead) return
         if (e?.status === 400 && e?.data?.error !== 'No pending auth') {
+          // If pending auth expired or completed, check status immediately in case it succeeded just before
+          const st = await refresh().catch(() => null)
+          if (st?.authorized) {
+            setPhase('ok')
+            window.location.href = '/'
+            return
+          }
           setPhase('idle')
           setCode('')
           setErr('Время подтверждения истекло. Нажмите кнопку ещё раз.')
@@ -74,7 +85,7 @@ export default function LoginPage() {
       }
     }
     tick()
-    const id = setInterval(tick, 4000)
+    const id = setInterval(tick, 3000)
     return () => { dead = true; clearInterval(id) }
   }, [phase, refresh])
 
@@ -91,7 +102,6 @@ export default function LoginPage() {
       const r = await authApi.start()
       const baseUrl = r.verification_url || 'https://ya.ru/device'
       const codeVal = r.user_code || ''
-      // Prefill code so user usually doesn't need to type it.
       const url = codeVal ? `${baseUrl}?user_code=${encodeURIComponent(codeVal)}` : baseUrl
       setCode(codeVal)
       setVerifyUrl(url)
@@ -101,15 +111,13 @@ export default function LoginPage() {
       }
       const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '')
       if (isMobile) {
-        // On phones window.open after await is often blocked; navigate in the same tab.
-        // AuthProvider will finish login automatically once we return from Yandex.
         window.location.href = url
         return
       }
       const win = window.open(url, '_blank', 'noopener')
       if (!win) setErr('Браузер заблокировал новое окно — нажмите кнопку «Открыть вход в Яндексе» ниже.')
     } catch (e) {
-      setErr(e?.message || 'Не удалось начать вход')
+      setErr(e?.message || 'Не удалось запустить вход')
       setPhase('idle')
     } finally {
       setBusy(false)
@@ -120,21 +128,21 @@ export default function LoginPage() {
     <div className="login-screen">
       <div className="login-card">
         <div className="logo" style={{width:84,height:84,borderRadius:22,margin:'0 auto 20px',display:'grid',placeItems:'center',background:'linear-gradient(135deg,#ffcc00,#ff5c00)',color:'#111',fontWeight:900,fontSize:42}}>Я</div>
-        <h1>Моя Музыка</h1>
+        <h1>Вход в Музыку</h1>
         <p className="lead">
-          Войдите через свой Яндекс аккаунт, чтобы слушать свою музыку.
+          Войдите с помощью Яндекс ID, чтобы слушать любимые треки и плейлисты.
         </p>
 
         <div className="login-form" style={{textAlign:'center'}}>
           {checking ? (
             <div style={{padding:'16px 0', color:'var(--muted)'}}>
               <LoaderCircle size={24} className="spin" style={{margin:'0 auto 10px', display:'block', color:'var(--accent)'}} />
-              Проверяем вход...
+              Проверка сессии...
             </div>
           ) : mode === 'oauth' ? (
             <>
               <p style={{color:'var(--text-2)', fontSize:14, lineHeight:1.6, marginBottom:10}}>
-                Один клик — откроется Яндекс, подтвердите вход и вы сразу вернётесь в приложение.
+                Вход по кнопке с вашим OAuth-приложением, настроенным на сервере.
               </p>
               {err && <div className="login-error" style={{textAlign:'left'}}>{err}</div>}
               <button className="btn btn-primary btn-wide" onClick={startOauth}>
@@ -147,9 +155,9 @@ export default function LoginPage() {
               <LoaderCircle size={28} className="spin" style={{margin:'0 auto 12px', display:'block', color:'var(--accent)'}} />
               <div style={{fontWeight:700, marginBottom:6}}>Подтвердите вход в Яндексе</div>
               <div style={{color:'var(--muted)', fontSize:13, lineHeight:1.6}}>
-                Мы открыли страницу входа. Если она не открылась, нажмите кнопку ниже.
+                Мы открыли страницу подтверждения Яндекса. После подтверждения вход завершится автоматически.
               </div>
-              <a className="btn btn-primary btn-wide" href={verifyUrl} target="_blank" rel="noreferrer">
+              <a className="btn btn-primary btn-wide" href={verifyUrl} target="_blank" rel="noreferrer" style={{marginTop:12}}>
                 <ExternalLink size={18} /> Открыть вход в Яндексе
               </a>
               {code && (
@@ -159,7 +167,7 @@ export default function LoginPage() {
                 </button>
               )}
               <div style={{marginTop:10, color:'var(--muted)', fontSize:12}}>
-                После подтверждения вход завершится автоматически.
+                После подтверждения на странице Яндекса вернитесь сюда — вход завершится мгновенно.
               </div>
               <button className="btn btn-ghost" style={{marginTop:10}} onClick={()=>{ setPhase('idle'); setCode(''); }}>
                 Отмена
@@ -168,12 +176,12 @@ export default function LoginPage() {
           ) : phase === 'ok' ? (
             <div style={{textAlign:'center', padding:'16px 0', color:'var(--success)'}}>
               <CheckCircle2 size={32} style={{margin:'0 auto 8px', display:'block'}} />
-              <div style={{fontWeight:700}}>Готово!</div>
+              <div style={{fontWeight:700}}>Успешно!</div>
             </div>
           ) : (
             <>
               <p style={{color:'var(--text-2)', fontSize:14, lineHeight:1.6, marginBottom:10}}>
-                Нажмите кнопку — откроется Яндекс для подтверждения аккаунта. После подтверждения вход завершится автоматически.
+                Быстрый вход через подтверждение Яндекса. Код подтверждения копируется автоматически.
               </p>
               {err && <div className="login-error" style={{textAlign:'left'}}>{err}</div>}
               <button className="btn btn-primary btn-wide" onClick={startDevice} disabled={busy || phase==='starting'}>
@@ -185,12 +193,12 @@ export default function LoginPage() {
 
           <div style={{marginTop:12, color:'var(--muted)', fontSize:12, lineHeight:1.6, display:'flex', gap:8, alignItems:'flex-start', justifyContent:'center'}}>
             <ShieldCheck size={16} style={{flex:'0 0 auto', marginTop:2}} />
-            <span>Вход выполняется на стороне Яндекса. Сайт запоминает ваш аккаунт на этом устройстве.</span>
+            <span>Сессия сохраняется только в вашем браузере. Пароли и данные учетной записи нигде не сохраняются.</span>
           </div>
         </div>
 
         <div className="login-note">
-          Каждый пользователь входит в свой Яндекс аккаунт. Сессия сохраняется, чтобы не входить снова после перезапуска сервера.
+          Вход выполняется через официальное устройство Яндекс Музыки. Токен сохраняется в безопасной куке, благодаря чему повторный вход после закрытия браузера не требуется.
         </div>
       </div>
     </div>
