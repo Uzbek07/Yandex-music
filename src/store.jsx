@@ -241,12 +241,8 @@ export function PlayerProvider({ children }) {
     prefetchTrackDirect(t.id)
 
     const nextSrc = audioSrc(t.id)
-    if (a.src !== nextSrc) {
-      a.src = nextSrc
-      try { a.load() } catch {}
-    } else {
-      try { a.currentTime = 0 } catch {}
-    }
+    a.src = nextSrc
+    try { a.load() } catch {}
 
     // Hint only (no pause, no auto-skip). Keep loading state visible.
     startTimeoutRef.current = setTimeout(() => {
