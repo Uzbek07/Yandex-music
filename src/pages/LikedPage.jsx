@@ -17,7 +17,7 @@ export default function LikedPage() {
       let uid = account?.uid || window.__YM_UID__
       if (!uid) {
         const st = await ym.get('/account/status').catch(()=>null)
-        uid = st?.result?.account?.uid
+        uid = st?.result?.account?.uid || st?.account?.uid
       }
       if (!uid) {
         const st2 = await authApi.status().catch(()=>null)
