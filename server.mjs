@@ -18,7 +18,9 @@ const OAUTH = 'https://oauth.yandex.ru';
 const CLIENT_ID = process.env.YM_CLIENT_ID || '23cabbbdc6cd418abb4b39c32c41195d';
 const CLIENT_SECRET = process.env.YM_CLIENT_SECRET || '53bc75238f0c4d08a118e51fe9203300';
 const DEVICE_NAME = 'MusicDesktop';
-const OAUTH_SCOPES = 'login:info login:email music:content music:read';
+// Optional. Leave empty to use scopes configured in Yandex OAuth app (avoids invalid_scope).
+// Example: YM_OAUTH_SCOPES="login:info login:email"
+const OAUTH_SCOPES = (process.env.YM_OAUTH_SCOPES || '').trim();
 // Default to device flow: works with the built-in Yandex Music client (no custom OAuth app / redirect URI needed).
 // Set YM_AUTH_MODE=oauth + YM_CLIENT_ID + YM_CLIENT_SECRET + YM_REDIRECT_URI to use true redirect OAuth.
 const AUTH_MODE = (process.env.YM_AUTH_MODE || 'device').toLowerCase();
@@ -723,8 +725,8 @@ load(); setInterval(load, 5000);
     authUrl.searchParams.set('redirect_uri', redirectUri);
     authUrl.searchParams.set('force_confirm', 'yes');
     authUrl.searchParams.set('state', state);
-    // scope is optional for some clients; harmless if ignored
-    authUrl.searchParams.set('scope', OAUTH_SCOPES);
+    // Scope is optional; only send when explicitly configured to avoid invalid_scope.
+    if (OAUTH_SCOPES) authUrl.searchParams.set('scope', OAUTH_SCOPES);
     res.writeHead(302, { Location: authUrl.toString() });
     res.end();
     return true;
