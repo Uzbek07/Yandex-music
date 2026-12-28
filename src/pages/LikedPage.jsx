@@ -36,7 +36,7 @@ export default function LikedPage() {
       for (let i=0;i<ids.length;i+=100) chunks.push(ids.slice(i,i+100))
       const out = []
       for (const ch of chunks) {
-        const r = await ym.postForm('/tracks', { 'track-ids': ch.join(',') })
+        const r = await ym.post('/tracks', { trackIds: ch })
         const list = (r?.result || []).map(normalizeTrack).filter(Boolean)
         out.push(...list)
       }

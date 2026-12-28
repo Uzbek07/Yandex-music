@@ -28,7 +28,7 @@ export default function PlaylistPage() {
       } else {
         const ids = raw.map(x => x.track?.id || x.id).filter(Boolean)
         if (!ids.length) { setTracks([]); return }
-        return ym.postForm('/tracks', { 'track-ids': ids.slice(0,200).join(',') }).then(r => {
+        return ym.post('/tracks', { trackIds: ids.slice(0, 200) }).then(r => {
           if (dead) return
           const list = (r?.result || []).map(normalizeTrack).filter(Boolean)
           const byId = new Map(list.map(t=>[String(t.id),t]))
@@ -47,13 +47,13 @@ export default function PlaylistPage() {
   return (
     <div>
       <div className="hero">
-        <div className="hero-cover" style={{borderRadius:18}}>
-          {pl.cover ? <img src={pl.cover} alt="" /> : <div className="ph-fallback"><ListMusic size={72}/></div>}
+        <div className="hero-cover" style={{background: 'var(--surface-3)'}}>
+          {pl.cover ? <img src={pl.cover} alt={pl.title} /> : <ListMusic size={64} color="var(--muted)" />}
         </div>
         <div className="hero-info">
-          <div className="hero-type">Плейлист</div>
+          <div className="hero-type">Плейлист • {pl.owner || 'Яндекс Музыка'}</div>
           <h1>{pl.title}</h1>
-          <div className="hero-meta">{pl.owner ? `${pl.owner} · ` : ''}{tracks.length ? `${tracks.length} треков` : ''}</div>
+          <div className="hero-meta">{tracks.length ? `${tracks.length} треков` : pl.description || 'Плейлист'}</div>
           <div className="hero-actions">
             <button className="btn btn-primary" onClick={() => tracks.length && playList(tracks, 0)} disabled={!tracks.length}>
               <Play size={18} fill="currentColor" /> Слушать
@@ -61,7 +61,8 @@ export default function PlaylistPage() {
           </div>
         </div>
       </div>
-      <TrackList tracks={tracks} queue={tracks} />
+      <TrackList tracks={tracks} loading={loading} error={err} queue={tracks}
+        empty={<div className="empty"><h3>Плейлист пуст</h3><p>В этом плейлисте пока нет треков.</p></div>} />
     </div>
   )
 }
