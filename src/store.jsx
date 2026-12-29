@@ -240,18 +240,22 @@ export function PlayerProvider({ children }) {
     }
     prefetchTrackDirect(t.id)
 
-    // Simple desktop-like playback path.
-    try { a.pause() } catch {}
+    // Desktop-like playback path: keep it simple for mobile compatibility.
+    // Avoid explicit load()+play() race which can cause AbortError on mobile.
     a.src = audioSrc(t.id)
-    try { a.load() } catch {}
 
     const p = a.play()
     if (p && typeof p.catch === 'function') p.catch((err) => {
       console.warn('Audio play failed', err)
       const name = err?.name || ''
       if (name === 'AbortError') {
-        // Interrupted by load/src change; canplay will handle resume when ready.
-        setIsBuffering(true)
+        // Interrupted by source change; retry once when intended.
+        setTimeout(() => {
+          const a2 = audioRef.current
+          if (!a2 || String(currentRef.current?.id) !== String(t.id) || !wantPlayingRef.current) return
+          const p2 = a2.play()
+          if (p2 && typeof p2.catch === 'function') p2.catch(() => {})
+        }, 150)
         return
       }
       if (name === 'NotAllowedError') {
@@ -271,7 +275,7 @@ export function PlayerProvider({ children }) {
         setTimeout(() => {
           const a2 = audioRef.current
           if (!a2 || String(currentRef.current?.id) !== String(t.id) || !wantPlayingRef.current) return
-          try { a2.pause(); a2.src = audioSrc(t.id); a2.load() } catch {}
+          try { a2.src = audioSrc(t.id); a2.load() } catch {}
           const p2 = a2.play()
           if (p2 && typeof p2.catch === 'function') p2.catch(() => {})
         }, 600)
