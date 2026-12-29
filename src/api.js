@@ -200,22 +200,39 @@ export async function getWaveTracks({ queueTrackId = null } = {}) {
     }
     if (uid) {
       const liked = await ym.get(`/users/${uid}/likes/tracks`, { 'rich-info': 'true' }).catch(() => null)
-      for (const x of (liked?.result?.tracks || [])) add(x.track || x)
+      for (const x of (liked?.result?.tracks || liked?.tracks || [])) add(x.track || x)
+      
+      const playlists = await ym.get(`/users/${uid}/playlists`).catch(() => null)
+      for (const pl of (Array.isArray(playlists?.result) ? playlists.result : (Array.isArray(playlists) ? playlists : []))) {
+        if (pl?.kind) {
+          const pdet = await ym.get(`/users/${uid}/playlists/${pl.kind}`).catch(() => null)
+          for (const tr of (pdet?.result?.tracks || pdet?.tracks || [])) add(tr.track || tr)
+        }
+        if (mix.length >= 80) break
+      }
     }
     const feed = await ym.get('/feed').catch(() => null)
-    for (const b of (feed?.result?.blocks || [])) {
-      for (const it of (b?.data?.items || [])) {
+    for (const b of (feed?.result?.blocks || feed?.blocks || [])) {
+      for (const it of (b?.data?.items || b?.items || [])) {
         if (it?.track) add(it.track)
-        if (mix.length >= 50) break
+        if (it?.data?.track) add(it.data.track)
       }
-      if (mix.length >= 50) break
+    }
+    const landing = await ym.get('/landing3', { blocks: 'chart,new-releases' }).catch(() => null)
+    for (const b of (landing?.result?.blocks || landing?.blocks || [])) {
+      for (const ent of (b?.entities || b?.data?.entities || [])) {
+        if (ent?.track) add(ent.track)
+      }
+      for (const it of (b?.data?.items || b?.items || [])) {
+        if (it?.track) add(it.track)
+      }
     }
     // Shuffle for a "wave" feel, keeping liked tracks mixed in.
     for (let i = mix.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1))
       ;[mix[i], mix[j]] = [mix[j], mix[i]]
     }
-    if (mix.length) return { tracks: mix.slice(0, 40), batchId: 'fallback-mix' }
+    if (mix.length) return { tracks: mix.slice(0, 100), batchId: 'fallback-mix' }
   } catch {}
   if (lastErr) throw lastErr
   return { tracks: [], batchId: null }
