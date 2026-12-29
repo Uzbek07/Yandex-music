@@ -240,62 +240,27 @@ export function PlayerProvider({ children }) {
     }
     prefetchTrackDirect(t.id)
 
-    const nextSrc = audioSrc(t.id)
-    a.src = nextSrc
+    // Simple playback path: same approach as desktop.
+    a.src = audioSrc(t.id)
     try { a.load() } catch {}
 
-    // Auto-recover slow/stalled start without switching tracks.
-    const armStartRecovery = (delay = 8000) => {
-      clearStartTimeout()
-      startTimeoutRef.current = setTimeout(() => {
-        startTimeoutRef.current = null
-        const aa = audioRef.current
-        if (!aa) return
-        if (String(currentRef.current?.id) !== String(t.id)) return
-        if (!wantPlayingRef.current) return
-        if (!aa.paused || aa.currentTime > 0 || aa.readyState >= 3) return
-        setIsBuffering(true)
-        try {
-          // Force a fresh request for the same track (server will refresh stale URL).
-          aa.pause()
-          aa.src = audioSrc(t.id)
-          aa.load()
-          const pp = aa.play()
-          if (pp && typeof pp.catch === 'function') pp.catch(() => {})
-        } catch {}
-        // If still stuck, keep trying the same track (no auto-skip).
-        if (wantPlayingRef.current && String(currentRef.current?.id) === String(t.id) && (aa.paused || aa.readyState < 3)) {
-          armStartRecovery(15000)
-        }
-      }, delay)
-    }
-    armStartRecovery(9000)
-
-    // Must be called synchronously from a user gesture on mobile.
     const p = a.play()
     if (p && typeof p.catch === 'function') p.catch((err) => {
       console.warn('Audio play failed', err)
       const name = err?.name || ''
-      // AbortError is common on mobile when src changes mid-play. Don't spam toasts; let canplay retry.
       if (name === 'AbortError') {
-        if (wantPlayingRef.current && String(currentRef.current?.id) === String(t.id)) {
-          setIsBuffering(true)
-        } else {
-          clearStartTimeout()
-          setIsBuffering(false)
-        }
+        // Interrupted by src/load change; canplay handler will retry when intended.
         return
       }
-      clearStartTimeout()
-      setIsBuffering(false)
       if (name === 'NotAllowedError') {
-        // Keep intent so one tap on Play resumes; mobile blocks autoplay/auto-next without gesture.
-        wantPlayingRef.current = true
+        wantPlayingRef.current = false
+        setIsBuffering(false)
         setIsPlaying(false)
-        showToast('Нажмите Play для запуска трека (браузер требует действие пользователя).', 'error')
-      } else {
-        showToast('Не удалось запустить воспроизведение. Нажмите Play ещё раз.', 'error')
+        showToast('Нажмите Play для воспроизведения.', 'error')
+        return
       }
+      setIsBuffering(false)
+      showToast('Не удалось запустить трек. Нажмите Play ещё раз.', 'error')
     })
 
     document.title = `${t.title} — ${t.artistText} | Моя Музыка`
@@ -303,7 +268,7 @@ export function PlayerProvider({ children }) {
     persistState()
   }, [ensureFx, preloadNext, persistState, applyVolumeToOutput, clearStartTimeout, showToast])
 
-  playIndexRef.current = playIndex
+    playIndexRef.current = playIndex
 
   const playList = useCallback((list, startIndex=0, doShuffle=false) => {
     let filtered = (list || []).filter(t => t && t.id && t.available !== false)
@@ -334,50 +299,24 @@ export function PlayerProvider({ children }) {
     if (a.paused) {
       const t = currentRef.current
       wantPlayingRef.current = true
-      // Only (re)load when there is no source yet. Resetting src on resume breaks mobile playback.
-      if (t?.id) {
-        const nextSrc = audioSrc(t.id)
-        const curAttr = a.getAttribute('src') || ''
-        const curAbs = a.src || ''
-        const same = curAttr === nextSrc || curAbs === nextSrc || curAbs.endsWith(nextSrc)
-        if (!same) {
-          a.src = nextSrc
-          try { a.load() } catch {}
-        }
+      if (!a.src && t?.id) {
+        a.src = audioSrc(t.id)
+        try { a.load() } catch {}
       }
       if (fxModeRef.current !== 'off') {
         const fx = ensureFx(true)
         if (fx) fx.resume()
       }
       setIsBuffering(true)
-      clearStartTimeout()
-      startTimeoutRef.current = setTimeout(() => {
-        startTimeoutRef.current = null
-        const aa = audioRef.current
-        if (!aa) return
-        if (!aa.paused || aa.currentTime > 0) return
-        setIsBuffering(true)
-        try {
-          aa.load()
-          const pp = aa.play()
-          if (pp && typeof pp.catch === 'function') pp.catch(() => {})
-        } catch {}
-        showToast('Трек долго загружается. Проверьте интернет/вход и нажмите Play ещё раз.', 'error')
-      }, 12000)
-
       const p = a.play()
       if (p && typeof p.catch === 'function') p.catch((err) => {
         console.warn('Audio play failed', err)
         const name = err?.name || ''
-        if (name === 'AbortError') {
-          if (wantPlayingRef.current) setIsBuffering(true)
-          return
-        }
-        clearStartTimeout()
+        if (name === 'AbortError') return
         setIsBuffering(false)
         if (name === 'NotAllowedError') {
           wantPlayingRef.current = false
-          showToast('Браузер заблокировал автозапуск. Нажмите Play.', 'error')
+          showToast('Нажмите Play для воспроизведения.', 'error')
         } else {
           showToast('Не удалось запустить воспроизведение. Нажмите Play ещё раз.', 'error')
         }
@@ -418,45 +357,19 @@ export function PlayerProvider({ children }) {
         try { navigator.mediaSession.playbackState = 'paused' } catch {}
       }
     }
-    const scheduleStallRecovery = (ms = 8000) => {
-      if (startTimeoutRef.current) return // don't keep pushing recovery out on repeated waiting events
-      startTimeoutRef.current = setTimeout(() => {
-        startTimeoutRef.current = null
-        const aa = audioRef.current
-        const cur = currentRef.current
-        if (!aa || !cur?.id || !wantPlayingRef.current) return
-        if (!aa.paused && !aa.seeking && aa.readyState >= 3) return
-        try { aa.load() } catch {}
-        const p = aa.play()
-        if (p && typeof p.catch === 'function') p.catch(() => {})
-      }, ms)
-    }
-    const onWaiting = () => {
-      setIsBuffering(true)
-      // Mid-playback stall (mobile/network): auto-recover if it doesn't resume.
-      if (wantPlayingRef.current) scheduleStallRecovery(9000)
-    }
+    const onWaiting = () => setIsBuffering(true)
     const onCanPlay = () => {
-      // If playback was intended but still paused (mobile hiccup), try to resume.
       const aa = audioRef.current
       const cur = currentRef.current
-      if (!aa || !cur?.id || !wantPlayingRef.current) {
+      if (aa && cur?.id && wantPlayingRef.current && aa.paused && aa.currentTime === 0) {
+        const p = aa.play()
+        if (p && typeof p.catch === 'function') p.catch(() => {})
+      } else {
         setIsBuffering(false)
-        return
       }
-      if (!aa.paused || aa.currentTime > 0) {
-        setIsBuffering(false)
-        return
-      }
-      setIsBuffering(true)
-      const p = aa.play()
-      if (p && typeof p.catch === 'function') p.catch(() => {})
     }
     const onPlayingEv = () => { setIsBuffering(false); clearStartTimeout() }
-    const onStalled = () => {
-      setIsBuffering(true)
-      if (wantPlayingRef.current) scheduleStallRecovery(9000)
-    }
+    const onStalled = () => { if (wantPlayingRef.current) setIsBuffering(true) }
     const onError = () => {
       const aa = audioRef.current
       const mediaErr = aa?.error
@@ -504,12 +417,29 @@ export function PlayerProvider({ children }) {
       showToast('Не удалось воспроизвести этот трек. Нажмите Play для повтора (или выберите другой трек).', 'error')
     }
     const onEnd = () => {
-      // No automatic track switching/advance. User controls playback manually.
-      wantPlayingRef.current = false
-      clearStartTimeout()
-      setIsPlaying(false)
-      setIsBuffering(false)
-      try { a.pause() } catch {}
+      const q = queueRef.current; const i = indexRef.current
+      if (!q.length) { wantPlayingRef.current = false; setIsPlaying(false); setIsBuffering(false); return }
+      if (repeatRef.current) {
+        wantPlayingRef.current = true
+        try { a.currentTime = 0 } catch {}
+        const p = a.play()
+        if (p && typeof p.catch === 'function') p.catch(() => { wantPlayingRef.current = false; setIsPlaying(false) })
+        return
+      }
+      let next = i + 1
+      if (shuffleRef.current && q.length > 1) {
+        let n = i; let guard = 0
+        while (n === i && guard++ < 20) n = Math.floor(Math.random() * q.length)
+        next = n
+      }
+      if (next < q.length) {
+        playIndexRef.current?.(next, q)
+      } else {
+        wantPlayingRef.current = false
+        clearStartTimeout()
+        setIsPlaying(false)
+        setIsBuffering(false)
+      }
     }
 
     a.addEventListener('timeupdate', onTime)
