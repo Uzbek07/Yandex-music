@@ -574,8 +574,13 @@ async function getTrackLyrics(trackId, session = null) {
   return { error: 'Lyrics not available', status: 404 };
 }
 
-async function proxyAudio(req, res, targetUrl, depth = 0) {
-  if (depth > 6) return sendJson(res, 502, { error: 'Too many redirects' });
+async function proxyAudio(req, res, targetUrl, depth = 0, opts2 = {}) {
+  const { onBadStatus } = opts2;
+  if (depth > 6) {
+    if (!res.headersSent) return sendJson(res, 502, { error: 'Too many redirects' });
+    try { res.destroy(); } catch {}
+    return;
+  }
   const u = new URL(targetUrl);
   const lib = u.protocol === 'https:' ? https : http;
   const headers = {};
@@ -585,59 +590,86 @@ async function proxyAudio(req, res, targetUrl, depth = 0) {
   headers['Accept'] = '*/*';
   const opts = { method: req.method === 'HEAD' ? 'HEAD' : 'GET', hostname: u.hostname, port: u.port || (u.protocol === 'https:' ? 443 : 80), path: u.pathname + u.search, headers };
 
-  let upstream = null;
-  let settled = false;
-  const cleanup = () => {
-    try { upstream?.destroy(); } catch {}
-    try { r.destroy(); } catch {}
-  };
-
-  const r = lib.request(opts, (up) => {
-    upstream = up;
-    // Stop connect/header timeout; audio streaming can be long-lived.
-    r.setTimeout(0);
-
-    if ([301, 302, 303, 307, 308].includes(up.statusCode) && up.headers.location) {
-      const next = new URL(up.headers.location, targetUrl).toString();
-      up.resume();
-      proxyAudio(req, res, next, depth + 1).catch(() => {
-        if (!res.headersSent) sendJson(res, 502, { error: 'Redirect failed' });
-        else try { res.destroy(); } catch {}
-      });
-      return;
-    }
-
-    const outHeaders = {
-      'content-type': up.headers['content-type'] || 'audio/mpeg',
-      'accept-ranges': up.headers['accept-ranges'] || 'bytes',
-      'cache-control': 'private, max-age=300',
+  return await new Promise((resolve) => {
+    let upstream = null;
+    let settled = false;
+    let done = false;
+    const finish = () => { if (done) return; done = true; resolve(); };
+    const cleanup = () => {
+      try { upstream?.destroy(); } catch {}
+      try { r.destroy(); } catch {}
     };
-    if (up.headers['content-length']) outHeaders['content-length'] = up.headers['content-length'];
-    if (up.headers['content-range']) outHeaders['content-range'] = up.headers['content-range'];
-    res.writeHead(up.statusCode || 200, outHeaders);
 
-    if (req.method === 'HEAD') { up.resume(); res.end(); return; }
+    const r = lib.request(opts, (up) => {
+      upstream = up;
+      // Stop connect/header timeout; audio streaming can be long-lived.
+      r.setTimeout(0);
 
-    // If client disconnects, stop upstream.
-    req.on('close', cleanup);
-    res.on('close', () => { if (!res.writableEnded) cleanup(); });
+      if ([301, 302, 303, 307, 308].includes(up.statusCode) && up.headers.location) {
+        const next = new URL(up.headers.location, targetUrl).toString();
+        up.resume();
+        proxyAudio(req, res, next, depth + 1, opts2).then(finish).catch(() => {
+          if (!res.headersSent) sendJson(res, 502, { error: 'Redirect failed' });
+          else try { res.destroy(); } catch {}
+          finish();
+        });
+        return;
+      }
 
-    up.on('error', (e) => {
-      if (!settled && !res.headersSent) sendJson(res, 502, { error: e.message || 'Upstream error' });
-      else { try { res.destroy(); } catch {} }
+      const status = up.statusCode || 200;
+      const bad = status >= 400;
+      if (bad && onBadStatus && !res.headersSent) {
+        // Drain and retry with a fresh URL (stale/expired Yandex CDN link is common).
+        up.resume();
+        Promise.resolve()
+          .then(() => onBadStatus(status))
+          .then((nextUrl) => {
+            if (nextUrl && !res.headersSent) return proxyAudio(req, res, nextUrl, depth + 1, { ...opts2, onBadStatus: null });
+          })
+          .catch((e) => {
+            if (!res.headersSent) sendJson(res, 502, { error: e?.message || 'Audio upstream error' });
+            else try { res.destroy(); } catch {}
+          })
+          .finally(finish);
+        return;
+      }
+
+      const outHeaders = {
+        'content-type': up.headers['content-type'] || 'audio/mpeg',
+        'accept-ranges': up.headers['accept-ranges'] || 'bytes',
+        'cache-control': 'private, max-age=300',
+      };
+      if (up.headers['content-length']) outHeaders['content-length'] = up.headers['content-length'];
+      if (up.headers['content-range']) outHeaders['content-range'] = up.headers['content-range'];
+      res.writeHead(status, outHeaders);
+
+      if (req.method === 'HEAD') { up.resume(); res.end(); finish(); return; }
+
+      // If client disconnects, stop upstream.
+      req.on('close', cleanup);
+      res.on('close', () => { if (!res.writableEnded) cleanup(); });
+
+      up.on('error', (e) => {
+        if (!settled && !res.headersSent) sendJson(res, 502, { error: e.message || 'Upstream error' });
+        else { try { res.destroy(); } catch {} }
+        finish();
+      });
+      up.on('end', () => { settled = true; finish(); });
+
+      up.pipe(res);
     });
-    up.on('end', () => { settled = true; });
 
-    up.pipe(res);
+    // Timeout only for connection/headers, not for streaming body.
+    r.setTimeout(20000, () => {
+      try { r.destroy(new Error('Upstream audio timeout')); } catch {}
+    });
+    r.on('error', (e) => {
+      if (!res.headersSent) sendJson(res, 502, { error: e.message || 'Upstream request error' });
+      else { try { res.destroy(); } catch {} }
+      finish();
+    });
+    r.end();
   });
-
-  // Timeout only for connection/headers, not for streaming body.
-  r.setTimeout(20000, () => r.destroy(new Error('Upstream audio timeout')));
-  r.on('error', (e) => {
-    if (!res.headersSent) sendJson(res, 502, { error: e.message });
-    else { try { res.destroy(); } catch {} }
-  });
-  r.end();
 }
 
 function serveStatic(req, res, urlPath) {
@@ -930,14 +962,20 @@ load(); setInterval(load, 5000);
     const s = readSession(req);
     if (!s?.access_token) return sendJson(res, 401, { error: 'Not authorized' });
     const trackId = m[1];
+
     let r = await getDirectLink(trackId, { session: s });
-    if (r.error || !r.url) {
-      r = await getDirectLink(trackId, { force: true, session: s });
-    }
-    if (r.error || !r.url) {
-      return sendJson(res, r.status || 502, r.error || { error: 'No url' });
-    }
-    return await proxyAudio(req, res, r.url);
+    if (r.error || !r.url) r = await getDirectLink(trackId, { force: true, session: s });
+    if (r.error || !r.url) return sendJson(res, r.status || 502, r.error || { error: 'No url' });
+
+    return await proxyAudio(req, res, r.url, 0, {
+      onBadStatus: async (status) => {
+        // Direct mp3 URL can expire; clear cache and resolve a fresh one once.
+        if (![401, 403, 404, 410, 500, 502, 503, 504].includes(status)) return null;
+        const fresh = await getDirectLink(trackId, { force: true, session: s });
+        if (fresh?.url && !fresh.error) return fresh.url;
+        return null;
+      },
+    });
   }
 
   return sendJson(res, 404, { error: 'Not found' });

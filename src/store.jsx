@@ -253,21 +253,21 @@ export function PlayerProvider({ children }) {
       if (!aa.paused || aa.currentTime > 0) return
       // Keep buffering indicator (do not make UI look paused/stopped).
       setIsBuffering(true)
-      showToast('Трек долго загружается. Проверьте интернет/вход. Когда загрузится — нажмите Play.', 'error')
-    }, 10000)
+      showToast('Трек долго загружается. Проверьте интернет и нажмите Play ещё раз.', 'error')
+    }, 12000)
 
     // Must be called synchronously from a user gesture on mobile.
     const p = a.play()
     if (p && typeof p.catch === 'function') p.catch((err) => {
       console.warn('Audio play failed', err)
       const name = err?.name || ''
-      // AbortError is common on iOS when src changes. Don't loop retries (loses gesture).
+      // AbortError is common on mobile when src changes mid-play. Don't spam toasts; let canplay retry.
       if (name === 'AbortError') {
-        clearStartTimeout()
-        // Don't force "paused" look; keep intent and let user tap Play if needed.
-        setIsBuffering(false)
         if (wantPlayingRef.current && String(currentRef.current?.id) === String(t.id)) {
-          showToast('Нажмите Play для запуска трека.', 'error')
+          setIsBuffering(true)
+        } else {
+          clearStartTimeout()
+          setIsBuffering(false)
         }
         return
       }
@@ -275,7 +275,7 @@ export function PlayerProvider({ children }) {
       setIsBuffering(false)
       if (name === 'NotAllowedError') {
         wantPlayingRef.current = false
-        showToast('Нажмите Play для запуска трека (браузер требует действие).', 'error')
+        showToast('Нажмите Play для запуска трека (браузер требует действие пользователя).', 'error')
       } else {
         showToast('Не удалось запустить воспроизведение. Нажмите Play ещё раз.', 'error')
       }
@@ -332,17 +332,15 @@ export function PlayerProvider({ children }) {
         if (!aa) return
         if (!aa.paused || aa.currentTime > 0) return
         setIsBuffering(true)
-        showToast('Трек долго загружается. Проверьте интернет/вход. Если не начнёт — нажмите Play.', 'error')
-      }, 10000)
+        showToast('Трек долго загружается. Проверьте интернет и нажмите Play ещё раз.', 'error')
+      }, 12000)
 
       const p = a.play()
       if (p && typeof p.catch === 'function') p.catch((err) => {
         console.warn('Audio play failed', err)
         const name = err?.name || ''
         if (name === 'AbortError') {
-          clearStartTimeout()
-          setIsBuffering(false)
-          if (wantPlayingRef.current) showToast('Нажмите Play для запуска трека.', 'error')
+          if (wantPlayingRef.current) setIsBuffering(true)
           return
         }
         clearStartTimeout()
@@ -360,7 +358,6 @@ export function PlayerProvider({ children }) {
       a.pause()
     }
   }, [ensureFx, clearStartTimeout, showToast])
-
 
   useEffect(() => {
     // Real <audio> in DOM with playsinline is important for iOS/Safari background playback.
