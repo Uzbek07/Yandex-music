@@ -455,7 +455,10 @@ export function PlayerProvider({ children }) {
       if (wantPlayingRef.current && next < q.length && q.length > 1) {
         wantPlayingRef.current = true
         showToast('Не удалось воспроизвести трек, переключаю на следующий…', 'error')
-        setTimeout(() => playIndexRef.current?.(next, q), 350)
+        setTimeout(() => {
+          if (!wantPlayingRef.current) return
+          playIndexRef.current?.(next, q)
+        }, 350)
         return
       }
       wantPlayingRef.current = false
