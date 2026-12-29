@@ -112,6 +112,7 @@ export function PlayerProvider({ children }) {
   const [waveActive, setWaveActive] = useState(false)
   const waveRef = useRef({ active: false, batchId: null, loading: false, station: 'user:onyourwave' })
   const waveSeedRef = useRef(null)
+  const maybeExtendWaveRef = useRef(null)
   const wantPlayingRef = useRef(false)
   const queueRef = useRef(queue); queueRef.current = queue
   const indexRef = useRef(index); indexRef.current = index
