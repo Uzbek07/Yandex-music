@@ -994,7 +994,10 @@ load(); setInterval(load, 5000);
 
     let r = await getDirectLink(trackId, { session: s });
     if (r.error || !r.url) r = await getDirectLink(trackId, { force: true, session: s });
-    if (r.error || !r.url) return sendJson(res, r.status || 502, r.error || { error: 'No url' });
+    if (r.error || !r.url) {
+      res.setHeader('Cache-Control', 'no-store');
+      return sendJson(res, r.status || 502, r.error || { error: 'No url' });
+    }
 
     return await proxyAudio(req, res, r.url, 0, {
       onBadStatus: async (status) => {
