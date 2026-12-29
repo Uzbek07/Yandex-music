@@ -240,7 +240,8 @@ export function PlayerProvider({ children }) {
     }
     prefetchTrackDirect(t.id)
 
-    // Simple playback path: same approach as desktop.
+    // Simple desktop-like playback path.
+    try { a.pause() } catch {}
     a.src = audioSrc(t.id)
     try { a.load() } catch {}
 
@@ -249,17 +250,36 @@ export function PlayerProvider({ children }) {
       console.warn('Audio play failed', err)
       const name = err?.name || ''
       if (name === 'AbortError') {
-        // Interrupted by src/load change; canplay handler will retry when intended.
+        // Interrupted by load/src change; canplay will handle resume when ready.
+        setIsBuffering(true)
         return
       }
       if (name === 'NotAllowedError') {
-        wantPlayingRef.current = false
+        // Mobile may block autoplay for auto-next; keep intent so user can tap Play.
+        wantPlayingRef.current = true
         setIsBuffering(false)
         setIsPlaying(false)
         showToast('Нажмите Play для воспроизведения.', 'error')
         return
       }
+      // One fresh retry for transient/stale-link errors.
+      if (retryRef.current.trackId !== String(t.id)) retryRef.current = { trackId: String(t.id), count: 0 }
+      if (retryRef.current.count < 1) {
+        retryRef.current.count += 1
+        setIsBuffering(true)
+        wantPlayingRef.current = true
+        setTimeout(() => {
+          const a2 = audioRef.current
+          if (!a2 || String(currentRef.current?.id) !== String(t.id) || !wantPlayingRef.current) return
+          try { a2.pause(); a2.src = audioSrc(t.id); a2.load() } catch {}
+          const p2 = a2.play()
+          if (p2 && typeof p2.catch === 'function') p2.catch(() => {})
+        }, 600)
+        return
+      }
       setIsBuffering(false)
+      setIsPlaying(false)
+      wantPlayingRef.current = false
       showToast('Не удалось запустить трек. Нажмите Play ещё раз.', 'error')
     })
 
@@ -299,9 +319,12 @@ export function PlayerProvider({ children }) {
     if (a.paused) {
       const t = currentRef.current
       wantPlayingRef.current = true
-      if (!a.src && t?.id) {
-        a.src = audioSrc(t.id)
-        try { a.load() } catch {}
+      if (t?.id) {
+        // Reload if source is missing or element is in a bad state (common on mobile after failures).
+        if (!a.src || a.error || a.networkState === 3) {
+          a.src = audioSrc(t.id)
+          try { a.load() } catch {}
+        }
       }
       if (fxModeRef.current !== 'off') {
         const fx = ensureFx(true)
@@ -313,13 +336,27 @@ export function PlayerProvider({ children }) {
         console.warn('Audio play failed', err)
         const name = err?.name || ''
         if (name === 'AbortError') return
-        setIsBuffering(false)
         if (name === 'NotAllowedError') {
           wantPlayingRef.current = false
+          setIsBuffering(false)
           showToast('Нажмите Play для воспроизведения.', 'error')
-        } else {
-          showToast('Не удалось запустить воспроизведение. Нажмите Play ещё раз.', 'error')
+          return
         }
+        // Retry once with a fresh URL (handles expired/stale links)
+        if (t?.id) {
+          try { a.pause(); a.src = audioSrc(t.id); a.load() } catch {}
+          const p2 = a.play()
+          if (p2 && typeof p2.catch === 'function') p2.catch(() => {
+            setIsBuffering(false)
+            setIsPlaying(false)
+            wantPlayingRef.current = false
+            showToast('Не удалось запустить воспроизведение. Нажмите Play ещё раз.', 'error')
+          })
+          return
+        }
+        setIsBuffering(false)
+        wantPlayingRef.current = false
+        showToast('Не удалось запустить воспроизведение. Нажмите Play ещё раз.', 'error')
       })
     } else {
       wantPlayingRef.current = false
@@ -327,7 +364,6 @@ export function PlayerProvider({ children }) {
       a.pause()
     }
   }, [ensureFx, clearStartTimeout, showToast])
-
   useEffect(() => {
     // Real <audio> in DOM with playsinline is important for iOS/Safari background playback.
     const a = document.createElement('audio')
@@ -361,12 +397,12 @@ export function PlayerProvider({ children }) {
     const onCanPlay = () => {
       const aa = audioRef.current
       const cur = currentRef.current
-      if (aa && cur?.id && wantPlayingRef.current && aa.paused && aa.currentTime === 0) {
+      if (aa && cur?.id && wantPlayingRef.current && aa.paused) {
         const p = aa.play()
         if (p && typeof p.catch === 'function') p.catch(() => {})
-      } else {
-        setIsBuffering(false)
+        return
       }
+      if (!wantPlayingRef.current) setIsBuffering(false)
     }
     const onPlayingEv = () => { setIsBuffering(false); clearStartTimeout() }
     const onStalled = () => { if (wantPlayingRef.current) setIsBuffering(true) }
@@ -444,7 +480,16 @@ export function PlayerProvider({ children }) {
 
     a.addEventListener('timeupdate', onTime)
     a.addEventListener('loadedmetadata', onDur)
+    const onLoadedData = () => {
+      const aa = audioRef.current
+      const cur = currentRef.current
+      if (aa && cur?.id && wantPlayingRef.current && aa.paused) {
+        const p = aa.play()
+        if (p && typeof p.catch === 'function') p.catch(() => {})
+      }
+    }
     a.addEventListener('durationchange', onDur)
+    a.addEventListener('loadeddata', onLoadedData)
     a.addEventListener('play', onPlay)
     a.addEventListener('pause', onPause)
     a.addEventListener('waiting', onWaiting)
@@ -462,6 +507,7 @@ export function PlayerProvider({ children }) {
       a.removeEventListener('timeupdate', onTime)
       a.removeEventListener('loadedmetadata', onDur)
       a.removeEventListener('durationchange', onDur)
+      a.removeEventListener('loadeddata', onLoadedData)
       a.removeEventListener('play', onPlay)
       a.removeEventListener('pause', onPause)
       a.removeEventListener('waiting', onWaiting)
