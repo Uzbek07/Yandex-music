@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Play, Shuffle, Sparkles, ListMusic, Disc3, TrendingUp } from 'lucide-react'
+import { Play, Shuffle, Sparkles, ListMusic, Disc3, TrendingUp, Radio } from 'lucide-react'
 import { ym, normalizeTrack, normalizePlaylist, normalizeAlbum } from '../api.js'
 import TrackList from '../components/TrackList.jsx'
 import { usePlayer, useAuth } from '../store.jsx'
@@ -9,7 +9,7 @@ function pick(obj, ...keys) { for (const k of keys) { const v = k.split('.').red
 
 export default function HomePage() {
   const nav = useNavigate()
-  const { playList, setShuffle } = usePlayer()
+  const { playList, setShuffle, waveActive, prefetchWave } = usePlayer()
   const { account } = useAuth()
   const [loading, setLoading] = useState(true)
   const [err, setErr] = useState(null)
@@ -69,7 +69,7 @@ export default function HomePage() {
     finally { setLoading(false) }
   }
 
-  useEffect(() => { load() }, [])
+  useEffect(() => { load(); prefetchWave?.().catch(() => {}) }, [prefetchWave])
 
   const name = account?.firstName || account?.displayName || account?.login || 'друг'
 
@@ -78,13 +78,16 @@ export default function HomePage() {
       <h1 className="page-title">Привет, {name} 👋</h1>
       <p className="page-sub">Ваша Яндекс Музыка — в удобном десктоп-плеере.</p>
 
-      {chart.length > 0 && (
-        <div style={{display:'flex', gap:12, marginBottom:8, flexWrap:'wrap'}}>
-          <button className="btn btn-primary" onClick={() => { setShuffle(true); playList(chart, 0, true); }}>
+      <div style={{display:'flex', gap:12, marginBottom:20, flexWrap:'wrap'}}>
+        <button className="btn btn-primary" onClick={() => nav('/wave')}>
+          <Radio size={18} /> {waveActive ? 'Моя волна играет' : 'Моя волна'}
+        </button>
+        {chart.length > 0 && (
+          <button className="btn btn-ghost" onClick={() => { setShuffle(true); playList(chart, 0, true); }}>
             <Play size={18} fill="currentColor" /> Играть чарт
           </button>
-        </div>
-      )}
+        )}
+      </div>
 
       {loading ? <div className="spinner" /> : err ? (
         <div className="empty"><h3>Не удалось загрузить</h3><p>{err.message}</p><button className="btn btn-ghost" style={{marginTop:12}} onClick={load}>Повторить</button></div>

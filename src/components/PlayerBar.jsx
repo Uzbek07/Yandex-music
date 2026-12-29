@@ -1,5 +1,5 @@
 import React, { useState } from 'react'
-import { Play, Pause, SkipBack, SkipForward, Shuffle, Repeat1, Volume2, Volume1, VolumeX, Heart, Music2, Maximize2, LoaderCircle } from 'lucide-react'
+import { Play, Pause, SkipBack, SkipForward, Shuffle, Repeat1, Volume2, Volume1, VolumeX, Heart, Music2, Maximize2, LoaderCircle, Radio } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { usePlayer } from '../store.jsx'
 import FullScreenPlayer from './FullScreenPlayer.jsx'
@@ -44,6 +44,9 @@ export default function PlayerBar() {
 
         <div className="player-center">
           <div className="player-controls">
+            <button className={`icon-btn ${p.waveActive?'is-on':''}`} onClick={() => p.waveActive ? p.stopWave() : p.startWave()} title={p.waveActive ? 'Остановить «Мою волну»' : 'Включить «Мою волну»'} aria-pressed={!!p.waveActive}>
+              <Radio size={18} />
+            </button>
             <button className={`icon-btn ${p.shuffle?'is-on':''}`} onClick={() => p.setShuffle(v=>!v)} title="Перемешать" aria-pressed={p.shuffle}>
               <Shuffle size={18} />
             </button>

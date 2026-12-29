@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState, useCallback } from 'react'
-import { ym, authApi, audioSrc, prefetchTrackDirect } from './api.js'
+import { ym, authApi, audioSrc, prefetchTrackDirect, getWaveTracks } from './api.js'
 import { createAudioFx, FX_MODES } from './audioFx.js'
 
 const PlayerCtx = createContext(null)
@@ -109,6 +109,9 @@ export function PlayerProvider({ children }) {
   const [likedIds, setLikedIds] = useState(() => {
     try { return new Set(JSON.parse(localStorage.getItem('ym-liked-ids')||'[]')) } catch { return new Set() }
   })
+  const [waveActive, setWaveActive] = useState(false)
+  const waveRef = useRef({ active: false, batchId: null, loading: false, station: 'user:onyourwave' })
+  const waveSeedRef = useRef(null)
   const wantPlayingRef = useRef(false)
   const queueRef = useRef(queue); queueRef.current = queue
   const indexRef = useRef(index); indexRef.current = index
@@ -140,6 +143,7 @@ export function PlayerProvider({ children }) {
   const showToast = useCallback((msg, kind='error') => {
     try { window.dispatchEvent(new CustomEvent('ym-toast', { detail: { msg, kind } })) } catch {}
   }, [])
+  const showToastRef = useRef(showToast); showToastRef.current = showToast
 
   // WebAudio FX graph создаём только когда FX включён (по умолчанию off).
   const ensureFx = useCallback((force = false) => {
@@ -255,12 +259,17 @@ export function PlayerProvider({ children }) {
     } else settle()
   }, [showToast])
 
-  const playIndex = useCallback((i, qOverride) => {
+  const playIndex = useCallback((i, qOverride, opts = {}) => {
     const q = qOverride || queueRef.current
     const t = q[i]
     if (!t) return
     const a = audioRef.current
     if (!a) return
+    if (!opts.keepWave && waveRef.current.active) {
+      waveRef.current.active = false
+      waveRef.current.loading = false
+      setWaveActive(false)
+    }
     retryRef.current = { trackId: String(t.id), count: 0 }
     clearStartTimeout()
     if (preloadTimerRef.current) { clearTimeout(preloadTimerRef.current); preloadTimerRef.current = null }
@@ -461,8 +470,9 @@ export function PlayerProvider({ children }) {
     }
     const onEnd = () => {
       const q = queueRef.current; const i = indexRef.current
+      const wave = waveRef.current.active
       if (!q.length) { wantPlayingRef.current = false; setIsPlaying(false); setIsBuffering(false); return }
-      if (repeatRef.current) {
+      if (!wave && repeatRef.current) {
         wantPlayingRef.current = true
         try { a.currentTime = 0 } catch {}
         const p = a.play()
@@ -470,13 +480,30 @@ export function PlayerProvider({ children }) {
         return
       }
       let next = i + 1
-      if (shuffleRef.current && q.length > 1) {
+      if (!wave && shuffleRef.current && q.length > 1) {
         let n = i; let guard = 0
         while (n === i && guard++ < 20) n = Math.floor(Math.random() * q.length)
         next = n
       }
       if (next < q.length) {
-        playIndexRef.current?.(next, q)
+        playIndexRef.current?.(next, q, { keepWave: wave })
+        if (wave && (q.length - 1 - next) <= 2) maybeExtendWaveRef.current?.('end')
+      } else if (wave) {
+        wantPlayingRef.current = true
+        setIsBuffering(true)
+        ;(async () => {
+          const before = (queueRef.current || []).length
+          await maybeExtendWaveRef.current?.('end')
+          const q2 = queueRef.current || []
+          if (q2.length > before) playIndexRef.current?.(before, q2, { keepWave: true })
+          else {
+            wantPlayingRef.current = false
+            clearStartTimeout()
+            setIsPlaying(false)
+            setIsBuffering(false)
+            showToastRef.current?.('Поток «Моя волна» временно недоступен.', 'error')
+          }
+        })()
       } else {
         wantPlayingRef.current = false
         clearStartTimeout()
@@ -567,13 +594,133 @@ export function PlayerProvider({ children }) {
     }
   }, [persistState])
 
+  const stopWave = useCallback(() => {
+    waveRef.current.active = false
+    waveRef.current.loading = false
+    setWaveActive(false)
+  }, [])
+
+  const appendWaveTracks = useCallback(async (seedTrackId = null) => {
+    const wr = waveRef.current
+    if (!wr.active || wr.loading) return []
+    wr.loading = true
+    try {
+      const res = await getWaveTracks({ queueTrackId: seedTrackId })
+      const got = Array.isArray(res?.tracks) ? res.tracks : []
+      if (res?.batchId) wr.batchId = res.batchId
+      if (!got.length) return []
+      // Dedupe against recent queue tail to avoid immediate repeats.
+      const seen = new Set((queueRef.current || []).slice(-60).map(t => String(t.id)))
+      const fresh = got.filter(t => t?.id && !seen.has(String(t.id)))
+      const add = (fresh.length ? fresh : got).slice(0, 30)
+      if (!add.length) return []
+      const merged = [...(queueRef.current || []), ...add]
+      setQueue(merged); queueRef.current = merged
+      return add
+    } catch (e) {
+      console.warn('Wave load failed', e)
+      return []
+    } finally {
+      wr.loading = false
+    }
+  }, [])
+
+  const prefetchWave = useCallback(async () => {
+    const seed = waveSeedRef.current
+    if (seed?.tracks?.length && (Date.now() - seed.at) < 10 * 60 * 1000) return seed.tracks
+    try {
+      const res = await getWaveTracks({})
+      const tracks = Array.isArray(res?.tracks) ? res.tracks.filter(t => t?.id && t.available !== false) : []
+      if (tracks.length) {
+        waveSeedRef.current = { tracks, batchId: res?.batchId || null, at: Date.now() }
+        return tracks
+      }
+    } catch (e) {
+      console.warn('Wave prefetch failed', e)
+    }
+    return null
+  }, [])
+
+  const startWave = useCallback(async () => {
+    const seed = waveSeedRef.current
+    const fresh = seed?.tracks?.length && (Date.now() - seed.at) < 10 * 60 * 1000
+    if (fresh) {
+      // Synchronous start inside the user gesture (important for mobile autoplay rules).
+      waveRef.current = { active: true, batchId: seed.batchId, loading: false, station: 'user:onyourwave' }
+      setWaveActive(true)
+      setShuffle(false); shuffleRef.current = false
+      setRepeat(false); repeatRef.current = false
+      setQueue(seed.tracks); queueRef.current = seed.tracks
+      playIndex(0, seed.tracks, { keepWave: true })
+      // Refresh seed quietly for next time.
+      prefetchWave().catch(() => {})
+      return true
+    }
+    waveRef.current = { active: true, batchId: null, loading: false, station: 'user:onyourwave' }
+    setWaveActive(true)
+    setShuffle(false); shuffleRef.current = false
+    setRepeat(false); repeatRef.current = false
+    setIsBuffering(true)
+    wantPlayingRef.current = true
+    try {
+      const tracks = await prefetchWave()
+      if (!tracks?.length) {
+        stopWave()
+        setIsBuffering(false)
+        wantPlayingRef.current = false
+        showToast('Не удалось запустить «Мою волну». Попробуйте позже.', 'error')
+        return false
+      }
+      setQueue(tracks); queueRef.current = tracks
+      playIndex(0, tracks, { keepWave: true })
+      return true
+    } catch (e) {
+      console.warn('Wave start failed', e)
+      stopWave()
+      setIsBuffering(false)
+      wantPlayingRef.current = false
+      const msg = e?.status === 401
+        ? 'Нужно заново войти в аккаунт, чтобы запустить «Мою волну».'
+        : 'Не удалось запустить «Мою волну». Попробуйте позже.'
+      showToast(msg, 'error')
+      return false
+    }
+  }, [playIndex, stopWave, showToast, prefetchWave])
+
+  const maybeExtendWave = useCallback(async (reason = 'next') => {
+    const wr = waveRef.current
+    if (!wr.active || wr.loading) return
+    const q = queueRef.current || []
+    const i = indexRef.current
+    const remaining = q.length - 1 - i
+    if (remaining > 2 && reason !== 'end') return
+    const seed = currentRef.current?.id || q[q.length - 1]?.id || null
+    await appendWaveTracks(seed)
+  }, [appendWaveTracks])
+
+  maybeExtendWaveRef.current = maybeExtendWave
+
   const next = useCallback(() => {
     const q = queueRef.current; const i = indexRef.current
     if (!q.length) return
     let n = i + 1
-    if (shuffleRef.current && q.length > 1) { let cand=i; let guard=0; while(cand===i && guard++<20) cand=Math.floor(Math.random()*q.length); n=cand }
-    if (n < q.length) playIndex(n); else if (repeatRef.current) playIndex(0)
-  }, [playIndex])
+    if (!waveRef.current.active && shuffleRef.current && q.length > 1) { let cand=i; let guard=0; while(cand===i && guard++<20) cand=Math.floor(Math.random()*q.length); n=cand }
+    if (n < q.length) {
+      playIndex(n)
+      if (waveRef.current.active && (q.length - 1 - n) <= 2) { maybeExtendWave('next') }
+    } else if (waveRef.current.active) {
+      // End of wave queue: fetch more, then continue.
+      (async () => {
+        const before = queueRef.current.length
+        await maybeExtendWave('end')
+        const q2 = queueRef.current
+        if (q2.length > before) playIndex(before, q2)
+        else { wantPlayingRef.current = false; setIsPlaying(false); setIsBuffering(false); showToast('Поток «Моя волна» временно недоступен.', 'error') }
+      })()
+    } else if (repeatRef.current) {
+      playIndex(0)
+    }
+  }, [playIndex, maybeExtendWave, showToast])
 
   const prev = useCallback(() => {
     const a = audioRef.current; const i = indexRef.current
@@ -610,10 +757,19 @@ export function PlayerProvider({ children }) {
     current, queue, index, isPlaying, isBuffering, progress, duration, volume, shuffle, repeat,
     fxMode, setFxMode, FX_MODES,
     likedIds, playTrack, playList, togglePlay, next, prev, seek, setVolume,
-    setShuffle: (v) => setShuffle(typeof v==='function'?v(shuffleRef.current):v),
-    setRepeat: (v) => setRepeat(typeof v==='function'?v(repeatRef.current):v),
+    waveActive, startWave, stopWave, prefetchWave,
+    setShuffle: (v) => {
+      const nv = typeof v === 'function' ? v(shuffleRef.current) : v
+      if (nv && waveRef.current.active) stopWave()
+      setShuffle(nv)
+    },
+    setRepeat: (v) => {
+      const nv = typeof v === 'function' ? v(repeatRef.current) : v
+      if (nv && waveRef.current.active) stopWave()
+      setRepeat(nv)
+    },
     toggleLike, isLiked, fmtTime, audioRef,
-  }), [current, queue, index, isPlaying, isBuffering, progress, duration, volume, shuffle, repeat, fxMode, setFxMode, likedIds, playTrack, playList, togglePlay, next, prev, seek, toggleLike, isLiked])
+  }), [current, queue, index, isPlaying, isBuffering, progress, duration, volume, shuffle, repeat, fxMode, setFxMode, likedIds, playTrack, playList, togglePlay, next, prev, seek, toggleLike, isLiked, waveActive, startWave, stopWave, prefetchWave])
 
   return <PlayerCtx.Provider value={value}>{children}</PlayerCtx.Provider>
 }

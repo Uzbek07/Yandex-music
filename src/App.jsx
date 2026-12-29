@@ -13,6 +13,7 @@ import AlbumPage from './pages/AlbumPage.jsx'
 import ProfilePage from './pages/ProfilePage.jsx'
 import LoginPage from './pages/LoginPage.jsx'
 import DiagPage from './pages/DiagPage.jsx'
+import WavePage from './pages/WavePage.jsx'
 
 function useTheme() {
   const [mode, setMode] = useState(() => localStorage.getItem('ym-theme-mode') || 'system')
@@ -50,6 +51,9 @@ function Sidebar() {
         <NavLink to="/" end className={({isActive}) => `nav-item ${isActive?'is-active':''}`}>
           <Home size={22} /> <span>Главная</span>
         </NavLink>
+        <NavLink to="/wave" className={({isActive}) => `nav-item ${isActive?'is-active':''}`}>
+          <Radio size={22} /> <span>Моя волна</span>
+        </NavLink>
         <NavLink to="/search" className={({isActive}) => `nav-item ${isActive?'is-active':''}`}>
           <Search size={22} /> <span>Поиск</span>
         </NavLink>
@@ -84,6 +88,7 @@ function Shell({ theme }) {
       <main className="main">
         <Routes>
           <Route path="/" element={<HomePage />} />
+          <Route path="/wave" element={<WavePage />} />
           <Route path="/search" element={<SearchPage />} />
           <Route path="/liked" element={<LikedPage />} />
           <Route path="/playlist/:uid/:kind" element={<PlaylistPage />} />

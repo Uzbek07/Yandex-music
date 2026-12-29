@@ -605,3 +605,35 @@ ul { list-style: none; margin: 0; padding: 0; }
   .player-bar { padding: 10px 28px; gap: 28px; }
   .range.vol { width: 160px; }
 }
+
+/* Моя волна */
+.wave-hero {
+  display: flex;
+  gap: 28px;
+  align-items: center;
+  padding: 32px;
+  border-radius: 22px;
+  background: linear-gradient(120deg, rgba(255, 204, 0, .22), rgba(255, 92, 0, .16) 55%, rgba(140, 90, 255, .16));
+  border: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+.wave-icon {
+  width: 112px; height: 112px; flex-shrink: 0;
+  border-radius: 26px;
+  display: grid; place-items: center;
+  background: linear-gradient(135deg, #ffcc00, #ff5c00);
+  color: #111;
+  box-shadow: var(--shadow-lg);
+}
+.wave-info { flex: 1; min-width: 220px; }
+.wave-badge {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 12px; font-weight: 700; letter-spacing: .03em;
+  color: var(--accent); text-transform: uppercase;
+}
+@media (max-width: 700px) {
+  .wave-hero { padding: 20px; gap: 16px; }
+  .wave-icon { width: 76px; height: 76px; border-radius: 18px; }
+  .wave-icon svg { width: 32px; height: 32px; }
+  .wave-info .page-title { font-size: 24px; }
+}

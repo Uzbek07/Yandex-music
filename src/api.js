@@ -160,6 +160,64 @@ export async function prefetchTrackDirect(trackId) {
   return p
 }
 
+function normalizeRotorTracks(data) {
+  const seq = data?.result?.sequence || data?.sequence || data?.result?.tracks || []
+  const out = []
+  for (const item of (Array.isArray(seq) ? seq : [])) {
+    const raw = item?.track || item?.data?.track || item
+    const t = normalizeTrack(raw)
+    if (t?.id && t.available !== false) out.push(t)
+  }
+  return out
+}
+
+export async function getWaveTracks({ queueTrackId = null } = {}) {
+  // "Моя волна" station. Try common endpoint shapes.
+  const tries = [
+    { path: '/rotor/station/user:onyourwave/tracks', params: { settings2: 'true', ...(queueTrackId ? { queue: String(queueTrackId) } : {}) } },
+    { path: '/rotor/station/user:onyourwave/tracks', params: { ...(queueTrackId ? { queue: String(queueTrackId) } : {}) } },
+  ]
+  let lastErr = null
+  for (const t of tries) {
+    try {
+      const data = await ym.get(t.path, t.params)
+      const tracks = normalizeRotorTracks(data)
+      if (tracks.length) return { tracks, batchId: data?.result?.batchId || data?.batchId || null, raw: data }
+    } catch (e) { lastErr = e }
+  }
+  // Fallback: if the rotor station is unavailable for this token, assemble a
+  // personal mix from liked tracks and recommendations so the wave still works.
+  try {
+    const uid = typeof window !== 'undefined' ? window.__YM_UID__ : null
+    const mix = []
+    const seen = new Set()
+    const add = (raw) => {
+      const t = normalizeTrack(raw)
+      if (t?.id && t.available !== false && !seen.has(String(t.id))) { seen.add(String(t.id)); mix.push(t) }
+    }
+    if (uid) {
+      const liked = await ym.get(`/users/${uid}/likes/tracks`, { 'rich-info': 'true' }).catch(() => null)
+      for (const x of (liked?.result?.tracks || [])) add(x.track || x)
+    }
+    const feed = await ym.get('/feed').catch(() => null)
+    for (const b of (feed?.result?.blocks || [])) {
+      for (const it of (b?.data?.items || [])) {
+        if (it?.track) add(it.track)
+        if (mix.length >= 50) break
+      }
+      if (mix.length >= 50) break
+    }
+    // Shuffle for a "wave" feel, keeping liked tracks mixed in.
+    for (let i = mix.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1))
+      ;[mix[i], mix[j]] = [mix[j], mix[i]]
+    }
+    if (mix.length) return { tracks: mix.slice(0, 40), batchId: 'fallback-mix' }
+  } catch {}
+  if (lastErr) throw lastErr
+  return { tracks: [], batchId: null }
+}
+
 export async function getTrackLyrics(trackId) {
   if (!trackId) return { text: 'Текст песни недоступен', synced: [], hasSync: false }
   try {
