@@ -595,6 +595,29 @@ async function getTrackLyrics(trackId, session = null) {
   return { error: 'Lyrics not available', status: 404 };
 }
 
+function audioContentType(ct) {
+  const v = String(ct || '').toLowerCase();
+  return v.startsWith('audio/') ? String(ct).trim() : 'audio/mpeg';
+}
+
+function parseByteRange(rangeHeader, total) {
+  const m = /^bytes=(\d*)-(\d*)$/.exec(String(rangeHeader || '').trim());
+  if (!m) return null;
+  const [, a, b] = m;
+  let start, end;
+  if (a === '' && b !== '') {
+    const suffix = Number(b);
+    if (!Number.isFinite(suffix) || suffix <= 0) return null;
+    start = Math.max(0, total - suffix);
+    end = total - 1;
+  } else if (a !== '') {
+    start = Number(a);
+    end = b === '' ? total - 1 : Math.min(Number(b), total - 1);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= total) return null;
+  } else return null;
+  return { start, end };
+}
+
 async function proxyAudio(req, res, targetUrl, depth = 0, opts2 = {}) {
   const { onBadStatus } = opts2;
   if (depth > 6) {
@@ -660,16 +683,15 @@ async function proxyAudio(req, res, targetUrl, depth = 0, opts2 = {}) {
         return;
       }
 
-      const outHeaders = {
-        'content-type': up.headers['content-type'] || 'audio/mpeg',
-        'accept-ranges': up.headers['accept-ranges'] || 'bytes',
-        'cache-control': 'private, max-age=300',
-      };
-      if (up.headers['content-length']) outHeaders['content-length'] = up.headers['content-length'];
-      if (up.headers['content-range']) outHeaders['content-range'] = up.headers['content-range'];
-      res.writeHead(status, outHeaders);
-
-      if (req.method === 'HEAD') { up.resume(); res.end(); finish(); return; }
+      if (req.method === 'HEAD') {
+        up.resume();
+        res.writeHead(status, {
+          'content-type': audioContentType(up.headers['content-type']),
+          'accept-ranges': 'bytes',
+          'cache-control': 'no-store',
+        });
+        res.end(); finish(); return;
+      }
 
       // If client disconnects, stop upstream.
       req.on('close', cleanup);
@@ -680,13 +702,55 @@ async function proxyAudio(req, res, targetUrl, depth = 0, opts2 = {}) {
         else { try { res.destroy(); } catch {} }
         finish();
       });
-      up.on('end', () => { settled = true; finish(); });
 
+      // Some CDN nodes ignore Range and reply 200 to a mobile browser's
+      // "Range: bytes=0-1" probe. Synthesize 206 so iOS/Safari accepts the stream.
+      const total = Number(up.headers['content-length']) || 0;
+      const range = status === 200 && req.headers.range && total > 0
+        ? parseByteRange(req.headers.range, total) : null;
+      if (range) {
+        const wanted = range.end - range.start + 1;
+        res.writeHead(206, {
+          'content-type': audioContentType(up.headers['content-type']),
+          'accept-ranges': 'bytes',
+          'cache-control': 'no-store',
+          'content-range': `bytes ${range.start}-${range.end}/${total}`,
+          'content-length': String(wanted),
+        });
+        let skipped = 0, written = 0;
+        up.on('data', (chunk) => {
+          if (written >= wanted || res.writableEnded) return;
+          let buf = chunk;
+          if (skipped < range.start) {
+            const skip = Math.min(chunk.length, range.start - skipped);
+            skipped += skip;
+            buf = chunk.subarray(skip);
+          }
+          if (!buf.length) return;
+          if (written + buf.length > wanted) buf = buf.subarray(0, wanted - written);
+          written += buf.length;
+          if (!res.write(buf)) { up.pause(); res.once('drain', () => up.resume()); }
+          if (written >= wanted) { settled = true; try { up.destroy(); } catch {} res.end(); finish(); }
+        });
+        up.on('end', () => { settled = true; if (!res.writableEnded) res.end(); finish(); });
+        return;
+      }
+
+      const outHeaders = {
+        'content-type': audioContentType(up.headers['content-type']),
+        'accept-ranges': up.headers['accept-ranges'] || 'bytes',
+        'cache-control': 'no-store',
+      };
+      if (up.headers['content-length']) outHeaders['content-length'] = up.headers['content-length'];
+      if (up.headers['content-range']) outHeaders['content-range'] = up.headers['content-range'];
+      res.writeHead(status, outHeaders);
+
+      up.on('end', () => { settled = true; finish(); });
       up.pipe(res);
     });
 
     // Timeout only for connection/headers, not for streaming body.
-    r.setTimeout(20000, () => {
+    r.setTimeout(30000, () => {
       try { r.destroy(new Error('Upstream audio timeout')); } catch {}
     });
     r.on('error', (e) => {

@@ -12,6 +12,7 @@ import ArtistPage from './pages/ArtistPage.jsx'
 import AlbumPage from './pages/AlbumPage.jsx'
 import ProfilePage from './pages/ProfilePage.jsx'
 import LoginPage from './pages/LoginPage.jsx'
+import DiagPage from './pages/DiagPage.jsx'
 
 function useTheme() {
   const [mode, setMode] = useState(() => localStorage.getItem('ym-theme-mode') || 'system')
@@ -89,6 +90,7 @@ function Shell({ theme }) {
           <Route path="/album/:id" element={<AlbumPage />} />
           <Route path="/artist/:id" element={<ArtistPage />} />
           <Route path="/profile" element={<ProfilePage theme={theme} />} />
+          <Route path="/diag" element={<DiagPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </main>

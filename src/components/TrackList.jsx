@@ -48,8 +48,7 @@ export default function TrackList({ tracks, loading, error, onRetry, empty, queu
               className={`track-row ${active ? 'is-playing' : ''}`}
               onDoubleClick={onPlay}
               onMouseEnter={warm}
-              onPointerDown={warm}
-              onTouchStart={warm}
+              onPointerDown={(e) => { if (e.pointerType === 'mouse') warm() }}
               onFocusCapture={warm}
             >
               <td className="num">

@@ -38,6 +38,11 @@ function normalizeTrack(t) {
 
 const STORAGE_KEY = 'ym-player-state-v1'
 
+// Mobile browsers (especially iOS Safari) are strict about media loading/autoplay:
+// never preload on mount, keep the element rendered offscreen (not display:none),
+// and avoid issuing competing prefetch requests before playback starts.
+const IS_TOUCH = typeof window !== 'undefined' && ('ontouchstart' in window || navigator.maxTouchPoints > 0)
+
 function readSaved() {
   try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null') } catch { return null }
 }
@@ -117,6 +122,9 @@ export function PlayerProvider({ children }) {
   const retryRef = useRef({ trackId: null, count: 0 })
   const restoreAppliedRef = useRef(false)
   const startTimeoutRef = useRef(null)
+  const playPendingRef = useRef(false)
+  const preloadTimerRef = useRef(null)
+  const lastRetryAtRef = useRef(0)
 
   function readSavedFxMode() {
     try {
@@ -219,6 +227,34 @@ export function PlayerProvider({ children }) {
     }
   }, [])
 
+  const startPlayback = useCallback((trackId) => {
+    const a = audioRef.current
+    if (!a) return
+    if (!a.paused) { try { a.pause() } catch {} }
+    a.src = audioSrc(trackId)
+    playPendingRef.current = true
+    const p = a.play()
+    const settle = () => { playPendingRef.current = false }
+    if (p && typeof p.then === 'function') {
+      p.then(settle, (err) => {
+        settle()
+        console.warn('Audio play failed', err)
+        const name = err?.name || ''
+        if (name === 'AbortError') return
+        if (name === 'NotAllowedError') {
+          // Mobile requires a real user tap; keep intent so the Play button starts it.
+          wantPlayingRef.current = true
+          setIsBuffering(false)
+          setIsPlaying(false)
+          showToast('Нажмите Play для воспроизведения.', 'error')
+          return
+        }
+        // Let the audio error/watchdog logic handle retries (no auto-skip).
+        setIsBuffering(true)
+      })
+    } else settle()
+  }, [showToast])
+
   const playIndex = useCallback((i, qOverride) => {
     const q = qOverride || queueRef.current
     const t = q[i]
@@ -227,6 +263,7 @@ export function PlayerProvider({ children }) {
     if (!a) return
     retryRef.current = { trackId: String(t.id), count: 0 }
     clearStartTimeout()
+    if (preloadTimerRef.current) { clearTimeout(preloadTimerRef.current); preloadTimerRef.current = null }
     wantPlayingRef.current = true
     setIsBuffering(true)
     setIndex(i); indexRef.current = i
@@ -238,59 +275,37 @@ export function PlayerProvider({ children }) {
     } else {
       applyVolumeToOutput()
     }
-    prefetchTrackDirect(t.id)
 
-    // Desktop-like playback path: keep it simple for mobile compatibility.
-    // Avoid explicit load()+play() race which can cause AbortError on mobile.
-    a.src = audioSrc(t.id)
+    // Set src and call play() synchronously inside the user gesture.
+    // No competing prefetch/load(): /api/audio resolves the direct link on demand.
+    startPlayback(t.id)
 
-    const p = a.play()
-    if (p && typeof p.catch === 'function') p.catch((err) => {
-      console.warn('Audio play failed', err)
-      const name = err?.name || ''
-      if (name === 'AbortError') {
-        // Interrupted by source change; retry once when intended.
-        setTimeout(() => {
-          const a2 = audioRef.current
-          if (!a2 || String(currentRef.current?.id) !== String(t.id) || !wantPlayingRef.current) return
-          const p2 = a2.play()
-          if (p2 && typeof p2.catch === 'function') p2.catch(() => {})
-        }, 150)
-        return
-      }
-      if (name === 'NotAllowedError') {
-        // Mobile may block autoplay for auto-next; keep intent so user can tap Play.
-        wantPlayingRef.current = true
-        setIsBuffering(false)
-        setIsPlaying(false)
-        showToast('Нажмите Play для воспроизведения.', 'error')
-        return
-      }
-      // One fresh retry for transient/stale-link errors.
+    // Mobile Safari can leave play() pending forever with no error event when a
+    // request stalls. Retry the SAME track with a fresh URL; never auto-skip.
+    clearStartTimeout()
+    startTimeoutRef.current = setTimeout(() => {
+      startTimeoutRef.current = null
+      const a2 = audioRef.current
+      if (!a2 || !wantPlayingRef.current || !a2.paused || String(currentRef.current?.id) !== String(t.id)) return
+      if (Date.now() - lastRetryAtRef.current < 6000) return
       if (retryRef.current.trackId !== String(t.id)) retryRef.current = { trackId: String(t.id), count: 0 }
-      if (retryRef.current.count < 1) {
+      if (retryRef.current.count < 2) {
         retryRef.current.count += 1
         setIsBuffering(true)
         wantPlayingRef.current = true
-        setTimeout(() => {
-          const a2 = audioRef.current
-          if (!a2 || String(currentRef.current?.id) !== String(t.id) || !wantPlayingRef.current) return
-          try { a2.src = audioSrc(t.id); a2.load() } catch {}
-          const p2 = a2.play()
-          if (p2 && typeof p2.catch === 'function') p2.catch(() => {})
-        }, 600)
+        lastRetryAtRef.current = Date.now()
+        startPlayback(t.id)
         return
       }
       setIsBuffering(false)
       setIsPlaying(false)
       wantPlayingRef.current = false
       showToast('Не удалось запустить трек. Нажмите Play ещё раз.', 'error')
-    })
+    }, 12000)
 
     document.title = `${t.title} — ${t.artistText} | Моя Музыка`
-    preloadNext(q, i)
     persistState()
-  }, [ensureFx, preloadNext, persistState, applyVolumeToOutput, clearStartTimeout, showToast])
+  }, [ensureFx, persistState, applyVolumeToOutput, clearStartTimeout, startPlayback, showToast])
 
     playIndexRef.current = playIndex
 
@@ -322,60 +337,43 @@ export function PlayerProvider({ children }) {
     const a = audioRef.current; if (!a) return
     if (a.paused) {
       const t = currentRef.current
+      if (!t?.id) return
       wantPlayingRef.current = true
-      if (t?.id) {
-        // Reload if source is missing or element is in a bad state (common on mobile after failures).
-        if (!a.src || a.error || a.networkState === 3) {
-          a.src = audioSrc(t.id)
-          try { a.load() } catch {}
-        }
-      }
+      retryRef.current = { trackId: String(t.id), count: 0 }
       if (fxModeRef.current !== 'off') {
         const fx = ensureFx(true)
         if (fx) fx.resume()
       }
       setIsBuffering(true)
-      const p = a.play()
-      if (p && typeof p.catch === 'function') p.catch((err) => {
-        console.warn('Audio play failed', err)
-        const name = err?.name || ''
-        if (name === 'AbortError') return
-        if (name === 'NotAllowedError') {
-          wantPlayingRef.current = false
-          setIsBuffering(false)
-          showToast('Нажмите Play для воспроизведения.', 'error')
-          return
-        }
-        // Retry once with a fresh URL (handles expired/stale links)
-        if (t?.id) {
-          try { a.pause(); a.src = audioSrc(t.id); a.load() } catch {}
-          const p2 = a.play()
-          if (p2 && typeof p2.catch === 'function') p2.catch(() => {
-            setIsBuffering(false)
-            setIsPlaying(false)
-            wantPlayingRef.current = false
-            showToast('Не удалось запустить воспроизведение. Нажмите Play ещё раз.', 'error')
-          })
-          return
-        }
+      // Always use a fresh /api/audio request on explicit Play (recovers from any
+      // previous mobile media error or stalled load).
+      startPlayback(t.id)
+      clearStartTimeout()
+      startTimeoutRef.current = setTimeout(() => {
+        startTimeoutRef.current = null
+        const a2 = audioRef.current
+        if (!a2 || !wantPlayingRef.current || !a2.paused) return
         setIsBuffering(false)
+        setIsPlaying(false)
         wantPlayingRef.current = false
-        showToast('Не удалось запустить воспроизведение. Нажмите Play ещё раз.', 'error')
-      })
+        showToast('Не удалось запустить трек. Нажмите Play ещё раз.', 'error')
+      }, 15000)
     } else {
       wantPlayingRef.current = false
       clearStartTimeout()
+      playPendingRef.current = false
       a.pause()
     }
-  }, [ensureFx, clearStartTimeout, showToast])
+  }, [ensureFx, clearStartTimeout, startPlayback, showToast])
   useEffect(() => {
     // Real <audio> in DOM with playsinline is important for iOS/Safari background playback.
+    // Mobile must not preload before a user gesture, and display:none can block iOS playback.
     const a = document.createElement('audio')
-    a.preload = 'auto'
+    a.preload = IS_TOUCH ? 'none' : 'metadata'
     a.setAttribute('playsinline', '')
     a.setAttribute('webkit-playsinline', '')
     a.setAttribute('x-webkit-airplay', 'allow')
-    a.style.display = 'none'
+    a.style.cssText = 'position:fixed;left:-2px;top:-2px;width:1px;height:1px;opacity:0;pointer-events:none;'
     document.body.appendChild(a)
     a.volume = volume
     audioRef.current = a
@@ -397,18 +395,25 @@ export function PlayerProvider({ children }) {
         try { navigator.mediaSession.playbackState = 'paused' } catch {}
       }
     }
-    const onWaiting = () => setIsBuffering(true)
+    const onWaiting = () => { if (wantPlayingRef.current) setIsBuffering(true) }
+    // Do NOT call play() again from canplay/loadeddata: on iOS it can cancel the
+    // pending gesture-bound play() and leave the element stuck buffering.
     const onCanPlay = () => {
-      const aa = audioRef.current
-      const cur = currentRef.current
-      if (aa && cur?.id && wantPlayingRef.current && aa.paused) {
-        const p = aa.play()
-        if (p && typeof p.catch === 'function') p.catch(() => {})
-        return
-      }
-      if (!wantPlayingRef.current) setIsBuffering(false)
+      if (!playPendingRef.current && !audioRef.current?.paused) setIsBuffering(false)
     }
-    const onPlayingEv = () => { setIsBuffering(false); clearStartTimeout() }
+    const onPlayingEv = () => {
+      setIsBuffering(false)
+      clearStartTimeout()
+      playPendingRef.current = false
+      const cur = currentRef.current
+      if (cur?.id) retryRef.current = { trackId: String(cur.id), count: 0 }
+      if (preloadTimerRef.current) clearTimeout(preloadTimerRef.current)
+      preloadTimerRef.current = setTimeout(() => {
+        preloadTimerRef.current = null
+        const q = queueRef.current; const i = indexRef.current
+        if (q?.length && wantPlayingRef.current && !a.paused) preloadNext(q, i)
+      }, IS_TOUCH ? 3500 : 1500)
+    }
     const onStalled = () => { if (wantPlayingRef.current) setIsBuffering(true) }
     const onError = () => {
       const aa = audioRef.current
@@ -416,32 +421,30 @@ export function PlayerProvider({ children }) {
       // Ignore aborts caused by intentional source changes.
       if (mediaErr && mediaErr.code === 1) return
 
+      playPendingRef.current = false
+      clearStartTimeout()
       const cur = currentRef.current
       const id = cur?.id != null ? String(cur.id) : null
-      if (!id) { setIsBuffering(false); setIsPlaying(false); clearStartTimeout(); return }
+      if (!id) { setIsBuffering(false); setIsPlaying(false); return }
       if (retryRef.current.trackId !== id) retryRef.current = { trackId: id, count: 0 }
 
       // Retry the same track a few times (stale URL / transient network / mobile hiccup).
       if (retryRef.current.count < 3) {
         retryRef.current.count += 1
         const attempt = retryRef.current.count
+        lastRetryAtRef.current = Date.now()
         setIsBuffering(true)
         wantPlayingRef.current = true
         setTimeout(() => {
           const a2 = audioRef.current
           if (!a2 || String(currentRef.current?.id) !== id || !wantPlayingRef.current) return
-          try {
-            a2.pause()
-            a2.src = audioSrc(id) // force a fresh /api/audio request (server refreshes stale direct URL)
-            a2.load()
-          } catch {}
+          try { a2.pause(); a2.src = audioSrc(id) } catch {}
+          playPendingRef.current = true
           const p = a2.play()
-          if (p && typeof p.catch === 'function') p.catch(() => {})
-        }, attempt === 1 ? 400 : 1500)
+          if (p && typeof p.catch === 'function') p.catch(() => { playPendingRef.current = false })
+        }, attempt === 1 ? 600 : 1800)
         return
       }
-
-      clearStartTimeout()
       setIsBuffering(false)
       setIsPlaying(false)
       wantPlayingRef.current = false
@@ -484,16 +487,8 @@ export function PlayerProvider({ children }) {
 
     a.addEventListener('timeupdate', onTime)
     a.addEventListener('loadedmetadata', onDur)
-    const onLoadedData = () => {
-      const aa = audioRef.current
-      const cur = currentRef.current
-      if (aa && cur?.id && wantPlayingRef.current && aa.paused) {
-        const p = aa.play()
-        if (p && typeof p.catch === 'function') p.catch(() => {})
-      }
-    }
     a.addEventListener('durationchange', onDur)
-    a.addEventListener('loadeddata', onLoadedData)
+    a.addEventListener('loadeddata', onCanPlay)
     a.addEventListener('play', onPlay)
     a.addEventListener('pause', onPause)
     a.addEventListener('waiting', onWaiting)
@@ -511,7 +506,8 @@ export function PlayerProvider({ children }) {
       a.removeEventListener('timeupdate', onTime)
       a.removeEventListener('loadedmetadata', onDur)
       a.removeEventListener('durationchange', onDur)
-      a.removeEventListener('loadeddata', onLoadedData)
+      a.removeEventListener('loadeddata', onCanPlay)
+      if (preloadTimerRef.current) { clearTimeout(preloadTimerRef.current); preloadTimerRef.current = null }
       a.removeEventListener('play', onPlay)
       a.removeEventListener('pause', onPause)
       a.removeEventListener('waiting', onWaiting)
@@ -540,8 +536,11 @@ export function PlayerProvider({ children }) {
     setIndex(safeIdx); indexRef.current = safeIdx
     setCurrent(t); currentRef.current = t
     setDuration(Number(saved.duration) || Number(t?.duration) || 0)
-    a.src = audioSrc(t.id)
-    a.load()
+    // On mobile, never start a media load before a user gesture (iOS suspends it).
+    if (!IS_TOUCH) {
+      a.src = audioSrc(t.id)
+      a.load()
+    }
     const seekTo = Number(saved.progress) || 0
     const applySeek = () => {
       if (seekTo > 0 && isFinite(seekTo)) {
