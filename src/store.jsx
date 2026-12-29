@@ -670,8 +670,6 @@ export function PlayerProvider({ children }) {
   }, [])
 
   const prefetchWave = useCallback(async () => {
-    const seed = waveSeedRef.current
-    if (seed?.tracks?.length && (Date.now() - seed.at) < 10 * 60 * 1000) return seed.tracks
     try {
       const res = await getWaveTracks({})
       const tracks = Array.isArray(res?.tracks) ? res.tracks.filter(t => t?.id && t.available !== false) : []
@@ -686,20 +684,6 @@ export function PlayerProvider({ children }) {
   }, [])
 
   const startWave = useCallback(async () => {
-    const seed = waveSeedRef.current
-    const fresh = seed?.tracks?.length && (Date.now() - seed.at) < 10 * 60 * 1000
-    if (fresh) {
-      // Synchronous start inside the user gesture (important for mobile autoplay rules).
-      waveRef.current = { active: true, batchId: seed.batchId, loading: false, station: 'user:onyourwave' }
-      setWaveActive(true)
-      setShuffle(false); shuffleRef.current = false
-      setRepeat(false); repeatRef.current = false
-      setQueue(seed.tracks); queueRef.current = seed.tracks
-      playIndex(0, seed.tracks, { keepWave: true })
-      // Refresh seed quietly for next time.
-      prefetchWave().catch(() => {})
-      return true
-    }
     waveRef.current = { active: true, batchId: null, loading: false, station: 'user:onyourwave' }
     setWaveActive(true)
     setShuffle(false); shuffleRef.current = false
