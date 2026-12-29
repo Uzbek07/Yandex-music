@@ -432,29 +432,50 @@ function setCachedDirectLink(trackId, value) {
 async function resolveDirectLink(trackId, session = null) {
   const info = await ymFetch(`/tracks/${encodeURIComponent(trackId)}/download-info`, { session });
   if (info.status !== 200) return { error: info.data, status: info.status };
-  const list = info.data?.result || [];
-  // prefer mp3 high bitrate
-  const sorted = [...list].sort((a,b) => (b.bitrateInKbps||0) - (a.bitrateInKbps||0));
-  const chosen = sorted.find(x => x.codec === 'mp3') || sorted[0];
-  if (!chosen?.downloadInfoUrl) return { error: 'No downloadInfoUrl', status: 404 };
+  const list = Array.isArray(info.data?.result) ? info.data.result : (Array.isArray(info.data) ? info.data : []);
+  // Prefer mp3 high bitrate, but keep fallbacks (some tracks/codecs fail intermittently).
+  const sorted = [...list].sort((a, b) => {
+    const am = a?.codec === 'mp3' ? 1 : 0;
+    const bm = b?.codec === 'mp3' ? 1 : 0;
+    if (bm !== am) return bm - am;
+    return (b?.bitrateInKbps || 0) - (a?.bitrateInKbps || 0);
+  });
+  if (!sorted.length) return { error: 'No downloadInfoUrl', status: 404 };
 
-  // downloadInfoUrl may require auth header sometimes; try both
-  let xmlResp = await requestUrl(chosen.downloadInfoUrl + (chosen.downloadInfoUrl.includes('?') ? '&' : '?') + 'format=json', { timeoutMs: 10000 });
-  let xml = xmlResp.body.toString('utf-8');
-  let host, pathp, ts, s;
-  try {
-    const j = JSON.parse(xml);
-    host = j.host; pathp = j.path; ts = j.ts; s = j.s;
-  } catch {
-    host = parseXmlTag(xml,'host'); pathp = parseXmlTag(xml,'path'); ts = parseXmlTag(xml,'ts'); s = parseXmlTag(xml,'s');
+  let lastErr = { error: 'Bad download info', status: 502 };
+  for (const candidate of sorted.slice(0, 4)) {
+    const baseUrl = candidate?.downloadInfoUrl;
+    if (!baseUrl) continue;
+    try {
+      const jsonUrl = baseUrl + (baseUrl.includes('?') ? '&' : '?') + 'format=json';
+      let xmlResp = await requestUrl(jsonUrl, { timeoutMs: 10000, headers: { 'Accept': 'application/json,*/*' } });
+      if (xmlResp.status >= 400) {
+        // Fallback: try without format=json (some responses are XML/plain)
+        xmlResp = await requestUrl(baseUrl, { timeoutMs: 10000, headers: { 'Accept': '*/*' } });
+      }
+      const xml = xmlResp.body.toString('utf-8');
+      let host, pathp, ts, s;
+      try {
+        const j = JSON.parse(xml);
+        host = j.host; pathp = j.path; ts = j.ts; s = j.s;
+      } catch {
+        host = parseXmlTag(xml, 'host'); pathp = parseXmlTag(xml, 'path'); ts = parseXmlTag(xml, 'ts'); s = parseXmlTag(xml, 's');
+      }
+      if (!host || !pathp || !ts || !s) {
+        lastErr = { error: 'Bad download info', status: 502, raw: String(xml || '').slice(0, 200) };
+        continue;
+      }
+
+      const sign = crypto.createHash('md5').update('XGRlBW9FXlekgbPrRHuSiA' + pathp.slice(1) + s).digest('hex');
+      const direct = `https://${host}/get-mp3/${sign}/${ts}${pathp}`;
+      const result = { url: direct, codec: candidate.codec, bitrate: candidate.bitrateInKbps };
+      setCachedDirectLink(trackId, result);
+      return result;
+    } catch (e) {
+      lastErr = { error: e?.message || 'Download info fetch failed', status: 502 };
+    }
   }
-  if (!host || !pathp || !ts || !s) return { error: 'Bad download info', status: 502, raw: xml.slice(0,300) };
-
-  const sign = crypto.createHash('md5').update('XGRlBW9FXlekgbPrRHuSiA' + pathp.slice(1) + s).digest('hex');
-  const direct = `https://${host}/get-mp3/${sign}/${ts}${pathp}`;
-  const result = { url: direct, codec: chosen.codec, bitrate: chosen.bitrateInKbps };
-  setCachedDirectLink(trackId, result);
-  return result;
+  return lastErr;
 }
 
 async function getDirectLink(trackId, { force = false, session = null } = {}) {
