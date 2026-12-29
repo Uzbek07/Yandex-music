@@ -9,10 +9,10 @@ export const FX_MODES = [
 ]
 
 const PRESETS = {
-  off:    { dry: 1.0,  wet: 0.0,  decay: 1.0, damping: 6000, wetGain: 1 },
-  hall:   { dry: 0.80, wet: 0.46, decay: 2.9, damping: 5200, wetGain: 2.1 },
-  club:   { dry: 0.84, wet: 0.30, decay: 1.4, damping: 7200, wetGain: 2.0 },
-  studio: { dry: 0.92, wet: 0.15, decay: 0.55, damping: 9000, wetGain: 1.8 },
+  off:    { dry: 1.0, wet: 0.0,  decay: 1.0, damping: 6000, wetGain: 1 },
+  hall:   { dry: 1.0, wet: 0.36, decay: 2.9, damping: 5200, wetGain: 1.1 },
+  club:   { dry: 1.0, wet: 0.26, decay: 1.4, damping: 7200, wetGain: 1.1 },
+  studio: { dry: 1.0, wet: 0.14, decay: 0.55, damping: 9000, wetGain: 1.2 },
 }
 
 // Генерируем стерео импульсную характеристику зала: ранние отражения + рассеянный затухающий хвост.
@@ -64,6 +64,12 @@ export function createAudioFx(audioEl) {
   const convolver = ctx.createConvolver()
   const tone = ctx.createBiquadFilter()
   const master = ctx.createGain()
+  const limiter = ctx.createDynamicsCompressor()
+  limiter.threshold.value = -2
+  limiter.knee.value = 6
+  limiter.ratio.value = 8
+  limiter.attack.value = 0.003
+  limiter.release.value = 0.12
 
   tone.type = 'lowpass'
   tone.frequency.value = 5200
@@ -82,7 +88,8 @@ export function createAudioFx(audioEl) {
   tone.connect(wet)
   dry.connect(master)
   wet.connect(master)
-  master.connect(ctx.destination)
+  master.connect(limiter)
+  limiter.connect(ctx.destination)
 
   let mode = 'off'
   function setMode(next) {
@@ -98,7 +105,10 @@ export function createAudioFx(audioEl) {
   }
   function setVolume(v) {
     const x = Math.min(1, Math.max(0, Number(v) || 0))
-    master.gain.setTargetAtTime(x, ctx.currentTime, 0.02)
+    // Default app volume is 0.9: normalize so effects play at full level and
+    // never sound quieter than "Обычный" (iOS ignores audio.volume).
+    const gain = Math.min(1, x / 0.9)
+    master.gain.setTargetAtTime(gain, ctx.currentTime, 0.02)
   }
   function resume() {
     if (ctx.state === 'suspended') return ctx.resume().catch(() => {})
