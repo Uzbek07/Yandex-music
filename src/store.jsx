@@ -407,7 +407,23 @@ export function PlayerProvider({ children }) {
         try { navigator.mediaSession.playbackState = 'paused' } catch {}
       }
     }
-    const onWaiting = () => setIsBuffering(true)
+    const scheduleStallRecovery = (ms = 8000) => {
+      clearStartTimeout()
+      startTimeoutRef.current = setTimeout(() => {
+        const aa = audioRef.current
+        const cur = currentRef.current
+        if (!aa || !cur?.id || !wantPlayingRef.current) return
+        if (!aa.paused && !aa.seeking) return
+        try { aa.load() } catch {}
+        const p = aa.play()
+        if (p && typeof p.catch === 'function') p.catch(() => {})
+      }, ms)
+    }
+    const onWaiting = () => {
+      setIsBuffering(true)
+      // Mid-playback stall (mobile/network): auto-recover if it doesn't resume.
+      if (wantPlayingRef.current) scheduleStallRecovery(9000)
+    }
     const onCanPlay = () => {
       setIsBuffering(false)
       // If playback was intended but still paused (mobile hiccup), try to resume.
@@ -419,6 +435,10 @@ export function PlayerProvider({ children }) {
       if (p && typeof p.catch === 'function') p.catch(() => {})
     }
     const onPlayingEv = () => { setIsBuffering(false); clearStartTimeout() }
+    const onStalled = () => {
+      setIsBuffering(true)
+      if (wantPlayingRef.current) scheduleStallRecovery(9000)
+    }
     const onError = () => {
       const aa = audioRef.current
       const mediaErr = aa?.error
@@ -496,7 +516,7 @@ export function PlayerProvider({ children }) {
     a.addEventListener('play', onPlay)
     a.addEventListener('pause', onPause)
     a.addEventListener('waiting', onWaiting)
-    a.addEventListener('stalled', onWaiting)
+    a.addEventListener('stalled', onStalled)
     a.addEventListener('canplay', onCanPlay)
     a.addEventListener('playing', onPlayingEv)
     a.addEventListener('error', onError)
@@ -513,7 +533,7 @@ export function PlayerProvider({ children }) {
       a.removeEventListener('play', onPlay)
       a.removeEventListener('pause', onPause)
       a.removeEventListener('waiting', onWaiting)
-      a.removeEventListener('stalled', onWaiting)
+      a.removeEventListener('stalled', onStalled)
       a.removeEventListener('canplay', onCanPlay)
       a.removeEventListener('playing', onPlayingEv)
       a.removeEventListener('error', onError)
