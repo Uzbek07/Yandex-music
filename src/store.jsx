@@ -317,9 +317,13 @@ export function PlayerProvider({ children }) {
     if (a.paused) {
       const t = currentRef.current
       wantPlayingRef.current = true
+      // Only (re)load when there is no source yet. Resetting src on resume breaks mobile playback.
       if (t?.id) {
-        a.src = audioSrc(t.id)
-        try { a.load() } catch {}
+        const nextSrc = audioSrc(t.id)
+        if (!a.src || a.src !== nextSrc) {
+          a.src = nextSrc
+          try { a.load() } catch {}
+        }
       }
       if (fxModeRef.current !== 'off') {
         const fx = ensureFx(true)
