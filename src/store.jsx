@@ -253,7 +253,12 @@ export function PlayerProvider({ children }) {
       if (!aa.paused || aa.currentTime > 0) return
       // Keep buffering indicator (do not make UI look paused/stopped).
       setIsBuffering(true)
-      showToast('Трек долго загружается. Проверьте интернет и нажмите Play ещё раз.', 'error')
+      try {
+        aa.load()
+        const pp = aa.play()
+        if (pp && typeof pp.catch === 'function') pp.catch(() => {})
+      } catch {}
+      showToast('Трек долго загружается. Проверьте интернет/вход и нажмите Play ещё раз.', 'error')
     }, 12000)
 
     // Must be called synchronously from a user gesture on mobile.
@@ -274,7 +279,9 @@ export function PlayerProvider({ children }) {
       clearStartTimeout()
       setIsBuffering(false)
       if (name === 'NotAllowedError') {
-        wantPlayingRef.current = false
+        // Keep intent so one tap on Play resumes; mobile blocks autoplay/auto-next without gesture.
+        wantPlayingRef.current = true
+        setIsPlaying(false)
         showToast('Нажмите Play для запуска трека (браузер требует действие пользователя).', 'error')
       } else {
         showToast('Не удалось запустить воспроизведение. Нажмите Play ещё раз.', 'error')
@@ -339,7 +346,12 @@ export function PlayerProvider({ children }) {
         if (!aa) return
         if (!aa.paused || aa.currentTime > 0) return
         setIsBuffering(true)
-        showToast('Трек долго загружается. Проверьте интернет и нажмите Play ещё раз.', 'error')
+        try {
+          aa.load()
+          const pp = aa.play()
+          if (pp && typeof pp.catch === 'function') pp.catch(() => {})
+        } catch {}
+        showToast('Трек долго загружается. Проверьте интернет/вход и нажмите Play ещё раз.', 'error')
       }, 12000)
 
       const p = a.play()
@@ -434,8 +446,20 @@ export function PlayerProvider({ children }) {
       clearStartTimeout()
       setIsBuffering(false)
       setIsPlaying(false)
+      // Auto-skip once to the next track to avoid getting stuck on a broken/expired item.
+      const q = queueRef.current; const i = indexRef.current
+      let next = i + 1
+      if (shuffleRef.current && q.length > 1) {
+        let n = i; let guard = 0; while (n === i && guard++ < 20) n = Math.floor(Math.random() * q.length); next = n
+      }
+      if (wantPlayingRef.current && next < q.length && q.length > 1) {
+        wantPlayingRef.current = true
+        showToast('Не удалось воспроизвести трек, переключаю на следующий…', 'error')
+        setTimeout(() => playIndexRef.current?.(next, q), 350)
+        return
+      }
       wantPlayingRef.current = false
-      showToast('Трек не удалось запустить. Нажмите Play ещё раз (проверьте интернет/вход).', 'error')
+      showToast('Не удалось воспроизвести трек. Нажмите Play ещё раз (проверьте интернет/вход).', 'error')
     }
     const onEnd = () => {
       if (repeatRef.current) {
