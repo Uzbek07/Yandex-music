@@ -221,14 +221,12 @@ export async function getWaveTracks({ queueTrackId = null } = {}) {
     }
   } catch {}
 
-  // Shuffle for a wave feel while keeping the rotor starter tracks near the top.
-  const starter = mix.slice(0, 5)
-  const rest = mix.slice(5)
-  for (let i = rest.length - 1; i > 0; i--) {
+  // Shuffle the entire mix randomly so it's not the same 5 tracks at the top every time.
+  for (let i = mix.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1))
-    ;[rest[i], rest[j]] = [rest[j], rest[i]]
+    ;[mix[i], mix[j]] = [mix[j], mix[i]]
   }
-  const finalTracks = [...starter, ...rest].slice(0, 100)
+  const finalTracks = mix.slice(0, 100)
 
   if (finalTracks.length) {
     return { tracks: finalTracks, batchId: batchId || 'fallback-mix' }
