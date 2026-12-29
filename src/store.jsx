@@ -113,6 +113,9 @@ export function PlayerProvider({ children }) {
   const waveRef = useRef({ active: false, batchId: null, loading: false, station: 'user:onyourwave' })
   const waveSeedRef = useRef(null)
   const maybeExtendWaveRef = useRef(null)
+  const lastPosRef = useRef(0)
+  const resumePosRef = useRef(null)
+  const tryResumeRef = useRef(null)
   const wantPlayingRef = useRef(false)
   const queueRef = useRef(queue); queueRef.current = queue
   const indexRef = useRef(index); indexRef.current = index
@@ -193,7 +196,7 @@ export function PlayerProvider({ children }) {
       queue: q.slice(0, 400),
       index: indexRef.current,
       current: currentRef.current,
-      progress: a?.currentTime || 0,
+      progress: Math.max(a?.currentTime || 0, lastPosRef.current || 0),
       duration: a?.duration || duration || 0,
       volume: volumeRef.current,
       shuffle: shuffleRef.current,
@@ -232,35 +235,41 @@ export function PlayerProvider({ children }) {
     }
   }, [])
 
-  const startPlayback = useCallback((trackId, { reuse = false } = {}) => {
+  const startPlayback = useCallback((trackId, { reuse = false, seekPos = null } = {}) => {
     const a = audioRef.current
     if (!a) return
     const expected = audioSrc(trackId)
     const absolute = new URL(expected, window.location.href).href
-    // On resume, keep the loaded source and currentTime; only reload when missing/broken.
     const canReuse = reuse && a.src === absolute && !a.error && a.readyState >= 1
     if (!canReuse) {
       if (!a.paused) { try { a.pause() } catch {} }
       a.src = expected
     }
+    const targetPos = seekPos != null ? seekPos : (lastPosRef.current > 0.5 ? lastPosRef.current : null)
+    if (targetPos != null && targetPos > 0.5) {
+      try { a.currentTime = targetPos } catch {}
+    }
     playPendingRef.current = true
     const p = a.play()
     const settle = () => { playPendingRef.current = false }
     if (p && typeof p.then === 'function') {
-      p.then(settle, (err) => {
+      p.then(() => {
+        settle()
+        if (targetPos != null && targetPos > 0.5) {
+          try { if (Math.abs(a.currentTime - targetPos) > 0.8) a.currentTime = targetPos } catch {}
+        }
+      }, (err) => {
         settle()
         console.warn('Audio play failed', err)
         const name = err?.name || ''
         if (name === 'AbortError') return
         if (name === 'NotAllowedError') {
-          // Mobile requires a real user tap; keep intent so the Play button starts it.
           wantPlayingRef.current = true
           setIsBuffering(false)
           setIsPlaying(false)
           showToast('Нажмите Play для воспроизведения.', 'error')
           return
         }
-        // Let the audio error/watchdog logic handle retries (no auto-skip).
         setIsBuffering(true)
       })
     } else settle()
@@ -272,6 +281,8 @@ export function PlayerProvider({ children }) {
     if (!t) return
     const a = audioRef.current
     if (!a) return
+    lastPosRef.current = 0
+    resumePosRef.current = null
     if (!opts.keepWave && waveRef.current.active) {
       waveRef.current.active = false
       waveRef.current.loading = false
@@ -361,8 +372,12 @@ export function PlayerProvider({ children }) {
         if (fx) fx.resume()
       }
       setIsBuffering(true)
+      const savedPos = lastPosRef.current > 0.5 ? lastPosRef.current : null
+      if (savedPos && a.readyState >= 1) {
+        try { a.currentTime = savedPos } catch {}
+      }
       // Resume from the current position; reload only if the source is missing/broken.
-      startPlayback(t.id, { reuse: true })
+      startPlayback(t.id, { reuse: true, seekPos: savedPos })
       clearStartTimeout()
       startTimeoutRef.current = setTimeout(() => {
         startTimeoutRef.current = null
@@ -377,6 +392,7 @@ export function PlayerProvider({ children }) {
       wantPlayingRef.current = false
       clearStartTimeout()
       playPendingRef.current = false
+      if (a.currentTime > 0.5) lastPosRef.current = a.currentTime
       a.pause()
     }
   }, [ensureFx, clearStartTimeout, startPlayback, showToast])
@@ -393,12 +409,17 @@ export function PlayerProvider({ children }) {
     a.volume = volume
     audioRef.current = a
 
-    const onTime = () => setProgress(a.currentTime || 0)
+    const onTime = () => {
+      const cur = a.currentTime || 0
+      setProgress(cur)
+      if (cur > 0.5) lastPosRef.current = cur
+    }
     const onDur = () => setDuration(a.duration || 0)
     const onPlay = () => {
       wantPlayingRef.current = true
       setIsPlaying(true); setIsBuffering(false)
       clearStartTimeout()
+      if (a.currentTime > 0.5) lastPosRef.current = a.currentTime
       try { if (navigator.audioSession) navigator.audioSession.type = 'playback' } catch {}
       if ('mediaSession' in navigator) {
         try { navigator.mediaSession.playbackState = 'playing' } catch {}
@@ -406,6 +427,7 @@ export function PlayerProvider({ children }) {
     }
     const onPause = () => {
       setIsPlaying(false)
+      if (a.currentTime > 0.5) lastPosRef.current = a.currentTime
       if ('mediaSession' in navigator) {
         try { navigator.mediaSession.playbackState = 'paused' } catch {}
       }
@@ -415,11 +437,27 @@ export function PlayerProvider({ children }) {
     // pending gesture-bound play() and leave the element stuck buffering.
     const onCanPlay = () => {
       if (!playPendingRef.current && !audioRef.current?.paused) setIsBuffering(false)
+      const target = resumePosRef.current != null ? resumePosRef.current : (lastPosRef.current > 0.5 ? lastPosRef.current : null)
+      if (target != null && target > 0.5) {
+        try { if (Math.abs(a.currentTime - target) > 0.8) a.currentTime = target } catch {}
+      }
+    }
+    const onLoadedMeta = () => {
+      onDur()
+      const target = resumePosRef.current != null ? resumePosRef.current : (lastPosRef.current > 0.5 ? lastPosRef.current : null)
+      if (target != null && target > 0.5) {
+        try { a.currentTime = target } catch {}
+      }
     }
     const onPlayingEv = () => {
       setIsBuffering(false)
       clearStartTimeout()
       playPendingRef.current = false
+      const target = resumePosRef.current != null ? resumePosRef.current : (lastPosRef.current > 0.5 ? lastPosRef.current : null)
+      if (target != null && target > 0.5) {
+        try { if (Math.abs(a.currentTime - target) > 0.8) a.currentTime = target } catch {}
+        resumePosRef.current = null
+      }
       const cur = currentRef.current
       if (cur?.id) retryRef.current = { trackId: String(cur.id), count: 0 }
       if (preloadTimerRef.current) clearTimeout(preloadTimerRef.current)
@@ -519,7 +557,7 @@ export function PlayerProvider({ children }) {
     }
 
     a.addEventListener('timeupdate', onTime)
-    a.addEventListener('loadedmetadata', onDur)
+    a.addEventListener('loadedmetadata', onLoadedMeta)
     a.addEventListener('durationchange', onDur)
     a.addEventListener('loadeddata', onCanPlay)
     a.addEventListener('play', onPlay)
@@ -537,7 +575,7 @@ export function PlayerProvider({ children }) {
       a.pause(); a.src=''
       if (a.parentNode) a.parentNode.removeChild(a)
       a.removeEventListener('timeupdate', onTime)
-      a.removeEventListener('loadedmetadata', onDur)
+      a.removeEventListener('loadedmetadata', onLoadedMeta)
       a.removeEventListener('durationchange', onDur)
       a.removeEventListener('loadeddata', onCanPlay)
       if (preloadTimerRef.current) { clearTimeout(preloadTimerRef.current); preloadTimerRef.current = null }
