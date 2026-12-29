@@ -983,11 +983,14 @@ load(); setInterval(load, 5000);
 
   // AUDIO PROXY (redirects to resolved direct url, streams bytes)
   if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname.startsWith('/api/audio/')) {
-    const m = url.pathname.match(/^\/api\/audio\/(\d+)$/);
+    const m = url.pathname.match(/^\/api\/audio\/([^/]+)$/);
     if (!m) return sendJson(res, 404, { error: 'Not found' });
     const s = readSession(req);
-    if (!s?.access_token) return sendJson(res, 401, { error: 'Not authorized' });
-    const trackId = m[1];
+    if (!s?.access_token) {
+      res.setHeader('Cache-Control', 'no-store');
+      return sendJson(res, 401, { error: 'Not authorized' });
+    }
+    const trackId = decodeURIComponent(m[1]);
 
     let r = await getDirectLink(trackId, { session: s });
     if (r.error || !r.url) r = await getDirectLink(trackId, { force: true, session: s });

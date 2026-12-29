@@ -246,6 +246,7 @@ export function PlayerProvider({ children }) {
 
     // Hint only (no pause, no auto-skip). Keep loading state visible.
     startTimeoutRef.current = setTimeout(() => {
+      startTimeoutRef.current = null
       const aa = audioRef.current
       if (!aa) return
       if (String(currentRef.current?.id) !== String(t.id)) return
@@ -342,6 +343,7 @@ export function PlayerProvider({ children }) {
       setIsBuffering(true)
       clearStartTimeout()
       startTimeoutRef.current = setTimeout(() => {
+        startTimeoutRef.current = null
         const aa = audioRef.current
         if (!aa) return
         if (!aa.paused || aa.currentTime > 0) return
@@ -408,12 +410,13 @@ export function PlayerProvider({ children }) {
       }
     }
     const scheduleStallRecovery = (ms = 8000) => {
-      clearStartTimeout()
+      if (startTimeoutRef.current) return // don't keep pushing recovery out on repeated waiting events
       startTimeoutRef.current = setTimeout(() => {
+        startTimeoutRef.current = null
         const aa = audioRef.current
         const cur = currentRef.current
         if (!aa || !cur?.id || !wantPlayingRef.current) return
-        if (!aa.paused && !aa.seeking) return
+        if (!aa.paused && !aa.seeking && aa.readyState >= 3) return
         try { aa.load() } catch {}
         const p = aa.play()
         if (p && typeof p.catch === 'function') p.catch(() => {})
@@ -466,6 +469,15 @@ export function PlayerProvider({ children }) {
       clearStartTimeout()
       setIsBuffering(false)
       setIsPlaying(false)
+
+      // If auth expired, ask user to re-login instead of looping errors.
+      try {
+        fetch('/api/auth/status', { credentials: 'include' })
+          .then(r => r.json())
+          .then((d) => { if (d && d.authorized === false) window.dispatchEvent(new CustomEvent('ym-auth-expired')) })
+          .catch(() => {})
+      } catch {}
+
       // Auto-skip once to the next track to avoid getting stuck on a broken/expired item.
       const q = queueRef.current; const i = indexRef.current
       let next = i + 1
