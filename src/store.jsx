@@ -320,7 +320,10 @@ export function PlayerProvider({ children }) {
       // Only (re)load when there is no source yet. Resetting src on resume breaks mobile playback.
       if (t?.id) {
         const nextSrc = audioSrc(t.id)
-        if (!a.src || a.src !== nextSrc) {
+        const curAttr = a.getAttribute('src') || ''
+        const curAbs = a.src || ''
+        const same = curAttr === nextSrc || curAbs === nextSrc || curAbs.endsWith(nextSrc)
+        if (!same) {
           a.src = nextSrc
           try { a.load() } catch {}
         }

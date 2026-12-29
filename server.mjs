@@ -625,6 +625,11 @@ async function proxyAudio(req, res, targetUrl, depth = 0, opts2 = {}) {
           .then(() => onBadStatus(status))
           .then((nextUrl) => {
             if (nextUrl && !res.headersSent) return proxyAudio(req, res, nextUrl, depth + 1, { ...opts2, onBadStatus: null });
+            if (!res.headersSent) {
+              // Could not refresh; forward the upstream error status.
+              res.writeHead(status, { 'content-type': up.headers['content-type'] || 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+              res.end();
+            }
           })
           .catch((e) => {
             if (!res.headersSent) sendJson(res, 502, { error: e?.message || 'Audio upstream error' });
