@@ -232,11 +232,17 @@ export function PlayerProvider({ children }) {
     }
   }, [])
 
-  const startPlayback = useCallback((trackId) => {
+  const startPlayback = useCallback((trackId, { reuse = false } = {}) => {
     const a = audioRef.current
     if (!a) return
-    if (!a.paused) { try { a.pause() } catch {} }
-    a.src = audioSrc(trackId)
+    const expected = audioSrc(trackId)
+    const absolute = new URL(expected, window.location.href).href
+    // On resume, keep the loaded source and currentTime; only reload when missing/broken.
+    const canReuse = reuse && a.src === absolute && !a.error && a.readyState >= 1
+    if (!canReuse) {
+      if (!a.paused) { try { a.pause() } catch {} }
+      a.src = expected
+    }
     playPendingRef.current = true
     const p = a.play()
     const settle = () => { playPendingRef.current = false }
@@ -355,9 +361,8 @@ export function PlayerProvider({ children }) {
         if (fx) fx.resume()
       }
       setIsBuffering(true)
-      // Always use a fresh /api/audio request on explicit Play (recovers from any
-      // previous mobile media error or stalled load).
-      startPlayback(t.id)
+      // Resume from the current position; reload only if the source is missing/broken.
+      startPlayback(t.id, { reuse: true })
       clearStartTimeout()
       startTimeoutRef.current = setTimeout(() => {
         startTimeoutRef.current = null
