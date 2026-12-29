@@ -161,7 +161,9 @@ export async function prefetchTrackDirect(trackId) {
 }
 
 function normalizeRotorTracks(data) {
-  const seq = data?.result?.sequence || data?.sequence || data?.result?.tracks || []
+  // Yandex Rotor station responses can store tracks in result.sequence,
+  // result.tracks, result.station?.tracks, or top-level sequence/tracks.
+  const seq = data?.result?.sequence || data?.sequence || data?.result?.tracks || data?.tracks || data?.result?.station?.tracks || []
   const out = []
   for (const item of (Array.isArray(seq) ? seq : [])) {
     const raw = item?.track || item?.data?.track || item
@@ -172,10 +174,11 @@ function normalizeRotorTracks(data) {
 }
 
 export async function getWaveTracks({ queueTrackId = null } = {}) {
-  // "Моя волна" station. Try common endpoint shapes.
+  // "Моя волна" station. Try common endpoint shapes and batch parameters.
   const tries = [
     { path: '/rotor/station/user:onyourwave/tracks', params: { settings2: 'true', ...(queueTrackId ? { queue: String(queueTrackId) } : {}) } },
     { path: '/rotor/station/user:onyourwave/tracks', params: { ...(queueTrackId ? { queue: String(queueTrackId) } : {}) } },
+    { path: '/rotor/station/user:onyourwave/feedback', params: { batchId: 'station-start', ...(queueTrackId ? { queue: String(queueTrackId) } : {}) } },
   ]
   let lastErr = null
   for (const t of tries) {
