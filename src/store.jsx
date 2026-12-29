@@ -244,23 +244,32 @@ export function PlayerProvider({ children }) {
     a.src = nextSrc
     try { a.load() } catch {}
 
-    // Hint only (no pause, no auto-skip). Keep loading state visible.
-    startTimeoutRef.current = setTimeout(() => {
-      startTimeoutRef.current = null
-      const aa = audioRef.current
-      if (!aa) return
-      if (String(currentRef.current?.id) !== String(t.id)) return
-      // If already playing/started, nothing to do.
-      if (!aa.paused || aa.currentTime > 0) return
-      // Keep buffering indicator (do not make UI look paused/stopped).
-      setIsBuffering(true)
-      try {
-        aa.load()
-        const pp = aa.play()
-        if (pp && typeof pp.catch === 'function') pp.catch(() => {})
-      } catch {}
-      showToast('Трек долго загружается. Проверьте интернет/вход и нажмите Play ещё раз.', 'error')
-    }, 12000)
+    // Auto-recover slow/stalled start without switching tracks.
+    const armStartRecovery = (delay = 8000) => {
+      clearStartTimeout()
+      startTimeoutRef.current = setTimeout(() => {
+        startTimeoutRef.current = null
+        const aa = audioRef.current
+        if (!aa) return
+        if (String(currentRef.current?.id) !== String(t.id)) return
+        if (!wantPlayingRef.current) return
+        if (!aa.paused || aa.currentTime > 0 || aa.readyState >= 3) return
+        setIsBuffering(true)
+        try {
+          // Force a fresh request for the same track (server will refresh stale URL).
+          aa.pause()
+          aa.src = audioSrc(t.id)
+          aa.load()
+          const pp = aa.play()
+          if (pp && typeof pp.catch === 'function') pp.catch(() => {})
+        } catch {}
+        // If still stuck, keep trying the same track (no auto-skip).
+        if (wantPlayingRef.current && String(currentRef.current?.id) === String(t.id) && (aa.paused || aa.readyState < 3)) {
+          armStartRecovery(15000)
+        }
+      }, delay)
+    }
+    armStartRecovery(9000)
 
     // Must be called synchronously from a user gesture on mobile.
     const p = a.play()
@@ -428,12 +437,18 @@ export function PlayerProvider({ children }) {
       if (wantPlayingRef.current) scheduleStallRecovery(9000)
     }
     const onCanPlay = () => {
-      setIsBuffering(false)
       // If playback was intended but still paused (mobile hiccup), try to resume.
       const aa = audioRef.current
       const cur = currentRef.current
-      if (!aa || !cur?.id || !wantPlayingRef.current) return
-      if (!aa.paused || aa.currentTime > 0) return
+      if (!aa || !cur?.id || !wantPlayingRef.current) {
+        setIsBuffering(false)
+        return
+      }
+      if (!aa.paused || aa.currentTime > 0) {
+        setIsBuffering(false)
+        return
+      }
+      setIsBuffering(true)
       const p = aa.play()
       if (p && typeof p.catch === 'function') p.catch(() => {})
     }
@@ -452,23 +467,31 @@ export function PlayerProvider({ children }) {
       const id = cur?.id != null ? String(cur.id) : null
       if (!id) { setIsBuffering(false); setIsPlaying(false); clearStartTimeout(); return }
       if (retryRef.current.trackId !== id) retryRef.current = { trackId: id, count: 0 }
-      if (retryRef.current.count < 1) {
+
+      // Retry the same track a few times (stale URL / transient network / mobile hiccup).
+      if (retryRef.current.count < 3) {
         retryRef.current.count += 1
+        const attempt = retryRef.current.count
         setIsBuffering(true)
+        wantPlayingRef.current = true
         setTimeout(() => {
           const a2 = audioRef.current
-          if (!a2 || String(currentRef.current?.id) !== id) return
-          // retry same source
-          try { a2.load() } catch {}
+          if (!a2 || String(currentRef.current?.id) !== id || !wantPlayingRef.current) return
+          try {
+            a2.pause()
+            a2.src = audioSrc(id) // force a fresh /api/audio request (server refreshes stale direct URL)
+            a2.load()
+          } catch {}
           const p = a2.play()
           if (p && typeof p.catch === 'function') p.catch(() => {})
-        }, 700)
+        }, attempt === 1 ? 400 : 1500)
         return
       }
 
       clearStartTimeout()
       setIsBuffering(false)
       setIsPlaying(false)
+      wantPlayingRef.current = false
 
       // If auth expired, ask user to re-login instead of looping errors.
       try {
@@ -478,48 +501,15 @@ export function PlayerProvider({ children }) {
           .catch(() => {})
       } catch {}
 
-      // Auto-skip once to the next track to avoid getting stuck on a broken/expired item.
-      const q = queueRef.current; const i = indexRef.current
-      let next = i + 1
-      if (shuffleRef.current && q.length > 1) {
-        let n = i; let guard = 0; while (n === i && guard++ < 20) n = Math.floor(Math.random() * q.length); next = n
-      }
-      if (wantPlayingRef.current && next < q.length && q.length > 1) {
-        wantPlayingRef.current = true
-        showToast('Не удалось воспроизвести трек, переключаю на следующий…', 'error')
-        setTimeout(() => {
-          if (!wantPlayingRef.current) return
-          playIndexRef.current?.(next, q)
-        }, 350)
-        return
-      }
-      wantPlayingRef.current = false
-      showToast('Не удалось воспроизвести трек. Нажмите Play ещё раз (проверьте интернет/вход).', 'error')
+      showToast('Не удалось воспроизвести этот трек. Нажмите Play для повтора (или выберите другой трек).', 'error')
     }
     const onEnd = () => {
-      if (repeatRef.current) {
-        wantPlayingRef.current = true
-        a.currentTime = 0
-        const p = a.play()
-        if (p && typeof p.catch === 'function') p.catch((err) => {
-          if (err?.name === 'NotAllowedError') showToast('Нажмите Play для продолжения (браузер требует действие).', 'error')
-        })
-        return
-      }
-      const q = queueRef.current; const i = indexRef.current
-      if (!q.length) { wantPlayingRef.current = false; setIsPlaying(false); return }
-      let next = i + 1
-      if (shuffleRef.current && q.length > 1) {
-        let n = i; let guard=0; while(n===i && guard++<20) n = Math.floor(Math.random()*q.length); next = n
-      }
-      if (next < q.length) playIndexRef.current?.(next, q)
-      else {
-        // End of queue: stop cleanly (no surprise jump).
-        wantPlayingRef.current = false
-        clearStartTimeout()
-        setIsPlaying(false)
-        setIsBuffering(false)
-      }
+      // No automatic track switching/advance. User controls playback manually.
+      wantPlayingRef.current = false
+      clearStartTimeout()
+      setIsPlaying(false)
+      setIsBuffering(false)
+      try { a.pause() } catch {}
     }
 
     a.addEventListener('timeupdate', onTime)
