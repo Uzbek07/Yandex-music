@@ -174,22 +174,67 @@ function normalizeRotorTracks(data) {
 }
 
 export async function getWaveTracks({ queueTrackId = null } = {}) {
-  // "Моя волна" station. Try common endpoint shapes and batch parameters.
+  // "Моя волна" station. Try fallback mix first or combine with rotor if rotor gives few tracks.
+  let rotorTracks = []
   const tries = [
     { path: '/rotor/station/user:onyourwave/tracks', params: { settings2: 'true', ...(queueTrackId ? { queue: String(queueTrackId) } : {}) } },
     { path: '/rotor/station/user:onyourwave/tracks', params: { ...(queueTrackId ? { queue: String(queueTrackId) } : {}) } },
-    { path: '/rotor/station/user:onyourwave/feedback', params: { batchId: 'station-start', ...(queueTrackId ? { queue: String(queueTrackId) } : {}) } },
   ]
-  let lastErr = null
+  let batchId = null
   for (const t of tries) {
     try {
       const data = await ym.get(t.path, t.params)
       const tracks = normalizeRotorTracks(data)
-      if (tracks.length) return { tracks, batchId: data?.result?.batchId || data?.batchId || null, raw: data }
-    } catch (e) { lastErr = e }
+      if (tracks.length > rotorTracks.length) {
+        rotorTracks = tracks
+        batchId = data?.result?.batchId || data?.batchId || null
+      }
+    } catch {}
   }
-  // Fallback: if the rotor station is unavailable for this token, assemble a
-  // personal mix from liked tracks and recommendations so the wave still works.
+
+  // If rotor returned fewer than 10 tracks, supplement/replace with our rich personal fallback mix.
+  if (rotorTracks.length < 10) {
+    try {
+      const uid = typeof window !== 'undefined' ? window.__YM_UID__ : null
+      const mix = [...rotorTracks]
+      const seen = new Set(rotorTracks.map(t => String(t.id)))
+      const add = (raw) => {
+        const t = normalizeTrack(raw)
+        if (t?.id && t.available !== false && !seen.has(String(t.id))) { seen.add(String(t.id)); mix.push(t) }
+      }
+      if (uid) {
+        const liked = await ym.get(`/users/${uid}/likes/tracks`, { 'rich-info': 'true' }).catch(() => null)
+        for (const x of (liked?.result?.tracks || liked?.tracks || [])) add(x.track || x)
+
+        const playlists = await ym.get(`/users/${uid}/playlists`).catch(() => null)
+        for (const pl of (Array.isArray(playlists?.result) ? playlists.result : (Array.isArray(playlists) ? playlists : []))) {
+          if (pl?.kind) {
+            const pdet = await ym.get(`/users/${uid}/playlists/${pl.kind}`).catch(() => null)
+            for (const tr of (pdet?.result?.tracks || pdet?.tracks || [])) add(tr.track || tr)
+          }
+          if (mix.length >= 120) break
+        }
+      }
+      const feed = await ym.get('/feed').catch(() => null)
+      for (const b of (feed?.result?.blocks || feed?.blocks || [])) {
+        for (const it of (b?.data?.items || b?.items || [])) {
+          if (it?.track) add(it.track)
+          if (it?.data?.track) add(it.data.track)
+        }
+      }
+      const chart = await ym.get('/landing3/chart').catch(() => null)
+      for (const t of (chart?.result?.chart || chart?.chart || [])) {
+        add(t?.track || t)
+      }
+      if (mix.length > rotorTracks.length) {
+        return { tracks: mix.slice(0, 100), batchId: batchId || 'fallback-mix' }
+      }
+    } catch {}
+  }
+
+  if (rotorTracks.length) return { tracks: rotorTracks, batchId }
+
+  // Absolute fallback if everything else fails.
   try {
     const uid = typeof window !== 'undefined' ? window.__YM_UID__ : null
     const mix = []
@@ -201,40 +246,13 @@ export async function getWaveTracks({ queueTrackId = null } = {}) {
     if (uid) {
       const liked = await ym.get(`/users/${uid}/likes/tracks`, { 'rich-info': 'true' }).catch(() => null)
       for (const x of (liked?.result?.tracks || liked?.tracks || [])) add(x.track || x)
-      
-      const playlists = await ym.get(`/users/${uid}/playlists`).catch(() => null)
-      for (const pl of (Array.isArray(playlists?.result) ? playlists.result : (Array.isArray(playlists) ? playlists : []))) {
-        if (pl?.kind) {
-          const pdet = await ym.get(`/users/${uid}/playlists/${pl.kind}`).catch(() => null)
-          for (const tr of (pdet?.result?.tracks || pdet?.tracks || [])) add(tr.track || tr)
-        }
-        if (mix.length >= 80) break
-      }
     }
-    const feed = await ym.get('/feed').catch(() => null)
-    for (const b of (feed?.result?.blocks || feed?.blocks || [])) {
-      for (const it of (b?.data?.items || b?.items || [])) {
-        if (it?.track) add(it.track)
-        if (it?.data?.track) add(it.data.track)
-      }
-    }
-    const landing = await ym.get('/landing3', { blocks: 'chart,new-releases' }).catch(() => null)
-    for (const b of (landing?.result?.blocks || landing?.blocks || [])) {
-      for (const ent of (b?.entities || b?.data?.entities || [])) {
-        if (ent?.track) add(ent.track)
-      }
-      for (const it of (b?.data?.items || b?.items || [])) {
-        if (it?.track) add(it.track)
-      }
-    }
-    // Shuffle for a "wave" feel, keeping liked tracks mixed in.
-    for (let i = mix.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1))
-      ;[mix[i], mix[j]] = [mix[j], mix[i]]
-    }
-    if (mix.length) return { tracks: mix.slice(0, 100), batchId: 'fallback-mix' }
+    const chart = await ym.get('/landing3/chart').catch(() => null)
+    for (const t of (chart?.result?.chart || chart?.chart || [])) add(t?.track || t)
+
+    if (mix.length) return { tracks: mix.slice(0, 50), batchId: 'fallback-mix' }
   } catch {}
-  if (lastErr) throw lastErr
+
   return { tracks: [], batchId: null }
 }
 
