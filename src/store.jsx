@@ -283,7 +283,9 @@ export function PlayerProvider({ children }) {
     if (!a) return
     lastPosRef.current = 0
     resumePosRef.current = null
-    if (!opts.keepWave && waveRef.current.active) {
+    const sameQueue = q === queueRef.current
+    const keepWave = opts.keepWave ?? (waveRef.current.active && sameQueue)
+    if (!keepWave && waveRef.current.active) {
       waveRef.current.active = false
       waveRef.current.loading = false
       setWaveActive(false)
@@ -336,13 +338,13 @@ export function PlayerProvider({ children }) {
 
     playIndexRef.current = playIndex
 
-  const playList = useCallback((list, startIndex=0, doShuffle=false) => {
+  const playList = useCallback((list, startIndex=0, doShuffle=false, opts = {}) => {
     let filtered = (list || []).filter(t => t && t.id && t.available !== false)
     if (filtered.length === 0) return
     if (doShuffle) filtered = shuffleArray(filtered)
     setQueue(filtered); queueRef.current = filtered
     const idx = Math.min(Math.max(0, startIndex), filtered.length-1)
-    playIndex(idx, filtered)
+    playIndex(idx, filtered, opts)
   }, [playIndex])
   playListRef.current = playList
 
