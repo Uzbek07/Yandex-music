@@ -283,8 +283,8 @@ export function PlayerProvider({ children }) {
     if (!a) return
     lastPosRef.current = 0
     resumePosRef.current = null
-    const sameQueue = q === queueRef.current
-    const keepWave = opts.keepWave ?? (waveRef.current.active && sameQueue)
+    // Keep wave when explicitly requested, or when navigating inside the current queue (no queue override).
+    const keepWave = opts.keepWave ?? (waveRef.current.active && qOverride == null)
     if (!keepWave && waveRef.current.active) {
       waveRef.current.active = false
       waveRef.current.loading = false
