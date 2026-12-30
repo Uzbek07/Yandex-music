@@ -351,7 +351,13 @@ export function PlayerProvider({ children }) {
   const playTrack = useCallback((track, list) => {
     if (list && list.length) {
       const idx = list.findIndex(t => String(t.id) === String(track.id))
-      playList(list, idx >= 0 ? idx : 0)
+      const safeIdx = idx >= 0 ? idx : 0
+      // If selecting from the current queue (e.g. wave list), keep queue/wave state.
+      if (list === queueRef.current) {
+        playIndex(safeIdx)
+        return
+      }
+      playList(list, safeIdx)
     } else {
       const q = queueRef.current
       const existing = q.findIndex(t => String(t.id) === String(track.id))
