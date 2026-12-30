@@ -669,7 +669,9 @@ export function PlayerProvider({ children }) {
     }
   }, [])
 
-  const prefetchWave = useCallback(async () => {
+  const prefetchWave = useCallback(async ({ force = false } = {}) => {
+    const seed = waveSeedRef.current
+    if (!force && seed?.tracks?.length && (Date.now() - seed.at) < 5 * 60 * 1000) return seed.tracks
     try {
       const res = await getWaveTracks({})
       const tracks = Array.isArray(res?.tracks) ? res.tracks.filter(t => t?.id && t.available !== false) : []
@@ -684,6 +686,21 @@ export function PlayerProvider({ children }) {
   }, [])
 
   const startWave = useCallback(async () => {
+    const seed = waveSeedRef.current
+    const hasSeed = seed?.tracks?.length && (Date.now() - seed.at) < 5 * 60 * 1000
+    if (hasSeed) {
+      // Start synchronously inside the user gesture for mobile autoplay.
+      waveRef.current = { active: true, batchId: seed.batchId, loading: false, station: 'user:onyourwave' }
+      setWaveActive(true)
+      setShuffle(false); shuffleRef.current = false
+      setRepeat(false); repeatRef.current = false
+      setQueue(seed.tracks); queueRef.current = seed.tracks
+      playIndex(0, seed.tracks, { keepWave: true })
+      // Refresh in background so next start gets a fresh mix.
+      prefetchWave({ force: true }).catch(() => {})
+      return true
+    }
+
     waveRef.current = { active: true, batchId: null, loading: false, station: 'user:onyourwave' }
     setWaveActive(true)
     setShuffle(false); shuffleRef.current = false
@@ -691,7 +708,7 @@ export function PlayerProvider({ children }) {
     setIsBuffering(true)
     wantPlayingRef.current = true
     try {
-      const tracks = await prefetchWave()
+      const tracks = await prefetchWave({ force: true })
       if (!tracks?.length) {
         stopWave()
         setIsBuffering(false)

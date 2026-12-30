@@ -174,59 +174,106 @@ function normalizeRotorTracks(data) {
 }
 
 export async function getWaveTracks({ queueTrackId = null } = {}) {
-  // Always build a rich personal mix (liked, playlists, chart, feed) so the wave
-  // has plenty of tracks immediately, and merge any rotor tracks if available.
+  // Build a rich personal mix so "Моя волна" always has many tracks.
+  // Rotor station often returns only ~5 tracks per request, so we always
+  // supplement from chart/feed/landing/likes.
   const uid = typeof window !== 'undefined' ? window.__YM_UID__ : null
   const mix = []
   const seen = new Set()
   const add = (raw) => {
-    const t = normalizeTrack(raw)
+    const t = normalizeTrack(raw?.track || raw)
     if (t?.id && t.available !== false && !seen.has(String(t.id))) { seen.add(String(t.id)); mix.push(t) }
   }
+  const addMany = (arr) => { for (const x of (Array.isArray(arr) ? arr : [])) add(x) }
 
-  // 1. Try to fetch rotor tracks first if possible.
+  // 1. Rotor (personalized seed; usually 5 tracks).
   let batchId = null
   try {
     const data = await ym.get('/rotor/station/user:onyourwave/tracks', { settings2: 'true', ...(queueTrackId ? { queue: String(queueTrackId) } : {}) })
-    const tracks = normalizeRotorTracks(data)
-    for (const tr of tracks) add(tr)
+    addMany(normalizeRotorTracks(data))
     batchId = data?.result?.batchId || data?.batchId || null
   } catch {}
 
-  // 2. Supplement heavily from personal likes, playlists, feed and chart.
+  // 2. Chart (reliable full track objects).
   try {
-    if (uid) {
-      const liked = await ym.get(`/users/${uid}/likes/tracks`, { 'rich-info': 'true' }).catch(() => null)
-      for (const x of (liked?.result?.tracks || liked?.tracks || [])) add(x.track || x)
-
-      const playlists = await ym.get(`/users/${uid}/playlists`).catch(() => null)
-      for (const pl of (Array.isArray(playlists?.result) ? playlists.result : (Array.isArray(playlists) ? playlists : []))) {
-        if (pl?.kind) {
-          const pdet = await ym.get(`/users/${uid}/playlists/${pl.kind}`).catch(() => null)
-          for (const tr of (pdet?.result?.tracks || pdet?.tracks || [])) add(tr.track || tr)
-        }
-        if (mix.length >= 150) break
-      }
-    }
-    const feed = await ym.get('/feed').catch(() => null)
-    for (const b of (feed?.result?.blocks || feed?.blocks || [])) {
-      for (const it of (b?.data?.items || b?.items || [])) {
-        if (it?.track) add(it.track)
-        if (it?.data?.track) add(it.data.track)
-      }
-    }
     const chart = await ym.get('/landing3/chart').catch(() => null)
-    for (const t of (chart?.result?.chart || chart?.chart || [])) {
-      add(t?.track || t)
+    const chartTracks = chart?.result?.chart?.tracks || chart?.result?.tracks || chart?.chart?.tracks || []
+    for (const item of (Array.isArray(chartTracks) ? chartTracks : [])) add(item?.track || item)
+  } catch {}
+
+  // 3. Landing blocks (new releases / chart / personal playlists etc.).
+  try {
+    const landing = await ym.get('/landing3', { blocks: 'chart,new-releases,new-playlists,personalplaylists' }).catch(() => null)
+    const blocks = landing?.result?.blocks || landing?.blocks || []
+    for (const b of (Array.isArray(blocks) ? blocks : [])) {
+      const entities = b?.entities || b?.data?.entities || []
+      for (const e of (Array.isArray(entities) ? entities : [])) {
+        add(e?.data?.track || e?.track || e?.data)
+        addMany(e?.data?.tracks)
+      }
+      const items = b?.data?.items || b?.items || []
+      for (const it of (Array.isArray(items) ? items : [])) {
+        add(it?.track || it?.data?.track || it)
+      }
     }
   } catch {}
 
-  // Shuffle the entire mix randomly so it's not the same 5 tracks at the top every time.
-  for (let i = mix.length - 1; i > 0; i--) {
+  // 4. Feed (daily generated events often contain full track objects).
+  try {
+    const feed = await ym.get('/feed').catch(() => null)
+    const days = feed?.result?.days || []
+    for (const day of (Array.isArray(days) ? days : [])) {
+      for (const ev of (Array.isArray(day?.events) ? day.events : [])) {
+        addMany(ev?.tracks)
+        for (const it of (Array.isArray(ev?.items) ? ev.items : [])) add(it?.track || it)
+      }
+    }
+    // fallback older shape
+    const blocks = feed?.result?.blocks || feed?.blocks || []
+    for (const b of (Array.isArray(blocks) ? blocks : [])) {
+      for (const it of (Array.isArray(b?.data?.items) ? b.data.items : [])) add(it?.track || it?.data?.track || it)
+    }
+  } catch {}
+
+  // 5. User likes/playlists (best-effort; likes API may return ids only).
+  try {
+    if (uid) {
+      const liked = await ym.get(`/users/${uid}/likes/tracks`, { 'rich-info': 'true' }).catch(() => null)
+      const likedTracks = liked?.result?.library?.tracks || liked?.result?.tracks || liked?.tracks || (Array.isArray(liked?.result) ? liked.result : [])
+      for (const x of (Array.isArray(likedTracks) ? likedTracks : [])) add(x?.track || x)
+
+      // If likes are only ids (no title), try to resolve a batch of track details.
+      const needResolve = mix.filter(t => t?.id && (!t.title || t.title === 'Без названия')).slice(0, 50).map(t => t.id)
+      if (needResolve.length) {
+        try {
+          const details = await ym.get('/tracks', { 'track-ids': needResolve.join(',') })
+          const arr = Array.isArray(details?.result) ? details.result : (Array.isArray(details) ? details : [])
+          for (const tr of arr) add(tr)
+        } catch {}
+      }
+
+      const playlists = await ym.get(`/users/${uid}/playlists/list`).catch(() => ym.get(`/users/${uid}/playlists`).catch(() => null))
+      const plArr = Array.isArray(playlists?.result) ? playlists.result : (Array.isArray(playlists) ? playlists : [])
+      for (const pl of plArr.slice(0, 6)) {
+        const kind = pl?.kind ?? pl?.playlistUuid
+        if (kind == null) continue
+        const pdet = await ym.get(`/users/${uid}/playlists/${kind}`).catch(() => null)
+        const tracks = pdet?.result?.tracks || pdet?.tracks || []
+        for (const tr of (Array.isArray(tracks) ? tracks : [])) add(tr?.track || tr)
+        if (mix.length >= 180) break
+      }
+    }
+  } catch {}
+
+  // Remove unresolved id-only items (can happen if likes returned ids and details fetch failed).
+  const usable = mix.filter(t => t?.id && t.title && t.title !== 'Без названия')
+
+  // Shuffle whole list for wave feel.
+  for (let i = usable.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1))
-    ;[mix[i], mix[j]] = [mix[j], mix[i]]
+    ;[usable[i], usable[j]] = [usable[j], usable[i]]
   }
-  const finalTracks = mix.slice(0, 100)
+  const finalTracks = usable.slice(0, 100)
 
   if (finalTracks.length) {
     return { tracks: finalTracks, batchId: batchId || 'fallback-mix' }
