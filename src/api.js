@@ -173,6 +173,34 @@ function normalizeRotorTracks(data) {
   return out
 }
 
+export async function getLikedTrackIds(uid) {
+  const liked = await ym.get(`/users/${uid}/likes/tracks`)
+  const lib = liked?.result?.library || liked?.result
+  const list = Array.isArray(lib) ? lib : lib?.tracks
+  if (!Array.isArray(list)) throw new Error('Unexpected likes response')
+  return list.map(t => (t && typeof t === 'object') ? (t.id || t.trackId) : t).filter(Boolean).map(String)
+}
+
+// Альбомы и плейлисты тоже имеют id и title, но длительность есть только у трека.
+function asTrack(x) {
+  return x?.track || x?.data?.track || (x?.durationMs != null && x.trackCount == null && x.kind == null ? x : null)
+}
+
+async function fetchTracksByIds(ids) {
+  const list = (d) => (Array.isArray(d?.result) ? d.result : (Array.isArray(d) ? d : []))
+  const viaPost = list(await ym.post('/tracks', { trackIds: ids }).catch(() => null))
+  if (viaPost.length) return viaPost
+  return list(await ym.get('/tracks', { 'track-ids': ids.join(',') }).catch(() => null))
+}
+
+function shuffleInPlace(arr) {
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1))
+    ;[arr[i], arr[j]] = [arr[j], arr[i]]
+  }
+  return arr
+}
+
 export async function getWaveTracks({ queueTrackId = null } = {}) {
   // Build a rich personal mix so "Моя волна" always has many tracks.
   // Rotor station often returns only ~5 tracks per request, so we always
@@ -180,9 +208,13 @@ export async function getWaveTracks({ queueTrackId = null } = {}) {
   const uid = typeof window !== 'undefined' ? window.__YM_UID__ : null
   const mix = []
   const seen = new Set()
+  const idOnly = new Set() // треки, от которых Яндекс прислал только номер
   const add = (raw) => {
-    const t = normalizeTrack(raw?.track || raw)
-    if (t?.id && t.available !== false && !seen.has(String(t.id))) { seen.add(String(t.id)); mix.push(t) }
+    const src = raw?.track || raw
+    const t = normalizeTrack(src)
+    if (!t?.id || t.available === false || seen.has(String(t.id))) return
+    if (!src.title) { idOnly.add(String(t.id)); return }
+    seen.add(String(t.id)); idOnly.delete(String(t.id)); mix.push(t)
   }
   const addMany = (arr) => { for (const x of (Array.isArray(arr) ? arr : [])) add(x) }
 
@@ -208,12 +240,12 @@ export async function getWaveTracks({ queueTrackId = null } = {}) {
     for (const b of (Array.isArray(blocks) ? blocks : [])) {
       const entities = b?.entities || b?.data?.entities || []
       for (const e of (Array.isArray(entities) ? entities : [])) {
-        add(e?.data?.track || e?.track || e?.data)
+        add(asTrack(e) || asTrack(e?.data))
         addMany(e?.data?.tracks)
       }
       const items = b?.data?.items || b?.items || []
       for (const it of (Array.isArray(items) ? items : [])) {
-        add(it?.track || it?.data?.track || it)
+        add(asTrack(it))
       }
     }
   } catch {}
@@ -225,13 +257,13 @@ export async function getWaveTracks({ queueTrackId = null } = {}) {
     for (const day of (Array.isArray(days) ? days : [])) {
       for (const ev of (Array.isArray(day?.events) ? day.events : [])) {
         addMany(ev?.tracks)
-        for (const it of (Array.isArray(ev?.items) ? ev.items : [])) add(it?.track || it)
+        for (const it of (Array.isArray(ev?.items) ? ev.items : [])) add(asTrack(it))
       }
     }
     // fallback older shape
     const blocks = feed?.result?.blocks || feed?.blocks || []
     for (const b of (Array.isArray(blocks) ? blocks : [])) {
-      for (const it of (Array.isArray(b?.data?.items) ? b.data.items : [])) add(it?.track || it?.data?.track || it)
+      for (const it of (Array.isArray(b?.data?.items) ? b.data.items : [])) add(asTrack(it))
     }
   } catch {}
 
@@ -241,16 +273,6 @@ export async function getWaveTracks({ queueTrackId = null } = {}) {
       const liked = await ym.get(`/users/${uid}/likes/tracks`, { 'rich-info': 'true' }).catch(() => null)
       const likedTracks = liked?.result?.library?.tracks || liked?.result?.tracks || liked?.tracks || (Array.isArray(liked?.result) ? liked.result : [])
       for (const x of (Array.isArray(likedTracks) ? likedTracks : [])) add(x?.track || x)
-
-      // If likes are only ids (no title), try to resolve a batch of track details.
-      const needResolve = mix.filter(t => t?.id && (!t.title || t.title === 'Без названия')).slice(0, 50).map(t => t.id)
-      if (needResolve.length) {
-        try {
-          const details = await ym.get('/tracks', { 'track-ids': needResolve.join(',') })
-          const arr = Array.isArray(details?.result) ? details.result : (Array.isArray(details) ? details : [])
-          for (const tr of arr) add(tr)
-        } catch {}
-      }
 
       const playlists = await ym.get(`/users/${uid}/playlists/list`).catch(() => ym.get(`/users/${uid}/playlists`).catch(() => null))
       const plArr = Array.isArray(playlists?.result) ? playlists.result : (Array.isArray(playlists) ? playlists : [])
@@ -265,15 +287,12 @@ export async function getWaveTracks({ queueTrackId = null } = {}) {
     }
   } catch {}
 
-  // Remove unresolved id-only items (can happen if likes returned ids and details fetch failed).
-  const usable = mix.filter(t => t?.id && t.title && t.title !== 'Без названия')
+  // 6. Likes usually arrive as ids only: load details for a random part of them.
+  const sample = shuffleInPlace([...idOnly]).slice(0, 60)
+  if (sample.length) for (const tr of await fetchTracksByIds(sample)) add(tr)
 
   // Shuffle whole list for wave feel.
-  for (let i = usable.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1))
-    ;[usable[i], usable[j]] = [usable[j], usable[i]]
-  }
-  const finalTracks = usable.slice(0, 100)
+  const finalTracks = shuffleInPlace(mix).slice(0, 100)
 
   if (finalTracks.length) {
     return { tracks: finalTracks, batchId: batchId || 'fallback-mix' }

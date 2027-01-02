@@ -112,6 +112,12 @@ function AuthedApp() {
   if (status === 'loading') {
     return <div className="login-screen"><div className="spinner" /></div>
   }
+  if (status === 'offline') {
+    return <div className="login-screen"><div style={{ textAlign: 'center' }}>
+      <div className="spinner" />
+      <p style={{ marginTop: 16, color: 'var(--muted)' }}>Нет связи с сервером. Пробую подключиться снова…</p>
+    </div></div>
+  }
   if (status !== 'authed') {
     return <Routes>
       <Route path="/login" element={<LoginPage />} />

@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState, useCallback } from 'react'
-import { ym, authApi, audioSrc, prefetchTrackDirect, getWaveTracks } from './api.js'
+import { ym, authApi, audioSrc, prefetchTrackDirect, getWaveTracks, getLikedTrackIds } from './api.js'
 import { createAudioFx, FX_MODES } from './audioFx.js'
 
 const PlayerCtx = createContext(null)
@@ -37,6 +37,7 @@ function normalizeTrack(t) {
 }
 
 const STORAGE_KEY = 'ym-player-state-v1'
+const OWNER_KEY = 'ym-state-uid' // чьи очередь и лайки лежат в этом браузере
 
 // Mobile browsers (especially iOS Safari) are strict about media loading/autoplay:
 // never preload on mount, keep the element rendered offscreen (not display:none),
@@ -62,6 +63,14 @@ function shuffleArray(arr) {
 }
 
 function clamp(n, min, max) { return Math.min(max, Math.max(min, n)) }
+
+// 0 — это осознанно выключенный звук, а не «нет сохранённого значения».
+function readSavedVolume() {
+  let raw = null
+  try { raw = localStorage.getItem('ym-volume') } catch {}
+  const v = raw === null || raw === '' ? NaN : Number(raw)
+  return Number.isFinite(v) ? clamp(v, 0, 1) : 0.9
+}
 
 export function ToastProvider({ children }) {
   const [toast, setToast] = useState(null)
@@ -92,6 +101,8 @@ export function ToastProvider({ children }) {
 }
 
 export function PlayerProvider({ children }) {
+  const { status: authStatus, account } = useAuth()
+  const accountUid = account?.uid ? String(account.uid) : ''
   const savedRef = useRef(readSaved())
   const audioRef = useRef(null)
   const fxRef = useRef(null)
@@ -102,13 +113,16 @@ export function PlayerProvider({ children }) {
   const [isBuffering, setIsBuffering] = useState(false)
   const [progress, setProgress] = useState(0)
   const [duration, setDuration] = useState(0)
-  const [volume, setVolume] = useState(() => clamp(Number(localStorage.getItem('ym-volume')) || 0.9, 0, 1))
+  const [volume, setVolume] = useState(readSavedVolume)
   const [shuffle, setShuffle] = useState(() => readSaved()?.shuffle ?? false)
   const [repeat, setRepeat] = useState(() => readSaved()?.repeat ?? false)
   const [fxMode, setFxModeState] = useState(() => readSavedFxMode())
   const [likedIds, setLikedIds] = useState(() => {
     try { return new Set(JSON.parse(localStorage.getItem('ym-liked-ids')||'[]')) } catch { return new Set() }
   })
+  const likedRef = useRef(likedIds)
+  const likeChangesRef = useRef(new Map()) // id -> liked, нажатия с начала синхронизации
+  const likeBusyRef = useRef(new Set())
   const [waveActive, setWaveActive] = useState(false)
   const waveRef = useRef({ active: false, batchId: null, loading: false, station: 'user:onyourwave' })
   const waveSeedRef = useRef(null)
@@ -189,14 +203,25 @@ export function PlayerProvider({ children }) {
     if (fx) { fx.setMode(v); fx.resume(); if (audioRef.current) audioRef.current.volume = 1; fx.setVolume(volumeRef.current) }
   }, [ensureFx, applyVolumeToOutput])
 
+  // Единственный способ осознанно сменить позицию: вместе с самим <audio> обновляем и
+  // запомненную позицию, иначе обработчики canplay/playing вернут трек на старое место.
+  const moveTo = useCallback((sec) => {
+    const a = audioRef.current
+    lastPosRef.current = sec
+    resumePosRef.current = null
+    if (a) { try { a.currentTime = sec } catch {} }
+    setProgress(sec)
+  }, [])
+
   const persistState = useCallback(() => {
+    if (!currentRef.current) return
     const q = queueRef.current || []
     const a = audioRef.current
     savePlayerState({
       queue: q.slice(0, 400),
       index: indexRef.current,
       current: currentRef.current,
-      progress: Math.max(a?.currentTime || 0, lastPosRef.current || 0),
+      progress: a?.ended ? 0 : (lastPosRef.current || 0),
       duration: a?.duration || duration || 0,
       volume: volumeRef.current,
       shuffle: shuffleRef.current,
@@ -521,12 +546,14 @@ export function PlayerProvider({ children }) {
       showToast('Не удалось воспроизвести этот трек. Нажмите Play для повтора (или выберите другой трек).', 'error')
     }
     const onEnd = () => {
+      lastPosRef.current = 0
+      resumePosRef.current = null
       const q = queueRef.current; const i = indexRef.current
       const wave = waveRef.current.active
       if (!q.length) { wantPlayingRef.current = false; setIsPlaying(false); setIsBuffering(false); return }
       if (!wave && repeatRef.current) {
         wantPlayingRef.current = true
-        try { a.currentTime = 0 } catch {}
+        moveTo(0)
         const p = a.play()
         if (p && typeof p.catch === 'function') p.catch(() => { wantPlayingRef.current = false; setIsPlaying(false) })
         return
@@ -615,20 +642,17 @@ export function PlayerProvider({ children }) {
     setIndex(safeIdx); indexRef.current = safeIdx
     setCurrent(t); currentRef.current = t
     setDuration(Number(saved.duration) || Number(t?.duration) || 0)
+    // Позицию применит loadedmetadata/Play. Если выбрать другой трек, playIndex её сбросит.
+    const savedPos = Number(saved.progress) || 0
+    const savedDur = Number(saved.duration) || Number(t?.duration) || 0
+    const resumeAt = savedPos > 0 && !(savedDur && savedPos >= savedDur - 1) ? savedPos : 0
+    lastPosRef.current = resumeAt
+    setProgress(resumeAt)
     // On mobile, never start a media load before a user gesture (iOS suspends it).
     if (!IS_TOUCH) {
       a.src = audioSrc(t.id)
       a.load()
     }
-    const seekTo = Number(saved.progress) || 0
-    const applySeek = () => {
-      if (seekTo > 0 && isFinite(seekTo)) {
-        try { a.currentTime = Math.min(seekTo, Math.max(0, (a.duration || seekTo))) } catch {}
-        setProgress(seekTo)
-      }
-      a.removeEventListener('loadedmetadata', applySeek)
-    }
-    a.addEventListener('loadedmetadata', applySeek)
     restoreAppliedRef.current = true
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -777,32 +801,108 @@ export function PlayerProvider({ children }) {
 
   const prev = useCallback(() => {
     const a = audioRef.current; const i = indexRef.current
-    if (a && a.currentTime > 3) { a.currentTime = 0; return }
-    if (i > 0) playIndex(i-1); else if (a) a.currentTime = 0
-  }, [playIndex])
+    if (a && a.currentTime > 3) { moveTo(0); return }
+    if (i > 0) playIndex(i-1); else if (a) moveTo(0)
+  }, [playIndex, moveTo])
 
   const seek = useCallback((sec) => {
     const a = audioRef.current; if (!a) return
     const nextSec = Math.max(0, Math.min(Number(sec) || 0, isFinite(a.duration) ? a.duration : (Number(sec) || 0)))
-    a.currentTime = nextSec
-    setProgress(nextSec)
+    moveTo(nextSec)
+  }, [moveTo])
+
+  const applyLiked = useCallback((set) => {
+    likedRef.current = set
+    setLikedIds(set); persistLiked(set)
   }, [])
+
+  const setLikedLocal = useCallback((id, liked) => {
+    const set = new Set(likedRef.current)
+    if (liked) set.add(id); else set.delete(id)
+    likeChangesRef.current.set(id, liked)
+    applyLiked(set)
+  }, [applyLiked])
 
   const toggleLike = useCallback(async (track) => {
     if (!track?.id) return false
-    const set = new Set(likedIds)
-    const nowLiked = !set.has(String(track.id))
-    if (nowLiked) set.add(String(track.id)); else set.delete(String(track.id))
-    setLikedIds(set); persistLiked(set)
+    const id = String(track.id)
+    if (likeBusyRef.current.has(id)) return likedRef.current.has(id)
+    const nowLiked = !likedRef.current.has(id)
+    likeBusyRef.current.add(id)
+    setLikedLocal(id, nowLiked)
     try {
-      const uid = (window.__YM_UID__ || '')
-      if (uid) {
-        if (nowLiked) await ym.postForm(`/users/${uid}/likes/tracks/add-multiple`, { 'track-ids': String(track.id) })
-        else await ym.postForm(`/users/${uid}/likes/tracks/remove`, { 'track-ids': String(track.id) })
+      const uid = accountUid || window.__YM_UID__
+      if (!uid) throw new Error('No account uid')
+      await ym.postForm(`/users/${uid}/likes/tracks/${nowLiked ? 'add-multiple' : 'remove'}`, { 'track-ids': id })
+      return nowLiked
+    } catch (e) {
+      console.warn('Like failed', e)
+      setLikedLocal(id, !nowLiked)
+      showToast(nowLiked ? 'Не удалось сохранить лайк в Яндекс Музыке.' : 'Не удалось убрать лайк в Яндекс Музыке.', 'error')
+      return !nowLiked
+    } finally {
+      likeBusyRef.current.delete(id)
+    }
+  }, [accountUid, setLikedLocal, showToast])
+
+  // Останавливает музыку и стирает всё, что относится к аккаунту.
+  const resetPlayer = useCallback(() => {
+    const a = audioRef.current
+    wantPlayingRef.current = false
+    playPendingRef.current = false
+    clearStartTimeout()
+    if (preloadTimerRef.current) { clearTimeout(preloadTimerRef.current); preloadTimerRef.current = null }
+    stopWave()
+    waveSeedRef.current = null
+    lastPosRef.current = 0
+    resumePosRef.current = null
+    queueRef.current = []; indexRef.current = -1; currentRef.current = null
+    setQueue([]); setIndex(-1); setCurrent(null)
+    setProgress(0); setDuration(0); setIsPlaying(false); setIsBuffering(false)
+    if (a) { a.pause(); a.removeAttribute('src'); a.load() }
+    likeChangesRef.current = new Map()
+    applyLiked(new Set())
+    for (const k of [STORAGE_KEY, 'ym-liked-ids', OWNER_KEY]) { try { localStorage.removeItem(k) } catch {} }
+    document.title = 'Моя Музыка'
+  }, [applyLiked, clearStartTimeout, stopWave])
+
+  useEffect(() => {
+    window.addEventListener('ym-logout', resetPlayer)
+    return () => window.removeEventListener('ym-logout', resetPlayer)
+  }, [resetPlayer])
+
+  // На странице входа нет кнопок плеера, поэтому музыка не должна играть.
+  useEffect(() => {
+    if (authStatus !== 'anon') return
+    wantPlayingRef.current = false
+    clearStartTimeout()
+    setIsBuffering(false)
+    audioRef.current?.pause()
+  }, [authStatus, clearStartTimeout])
+
+  // Лайки берём из Яндекса, чтобы сердечки совпадали на всех устройствах.
+  useEffect(() => {
+    if (authStatus !== 'authed' || !accountUid) return
+    let owner = null
+    try { owner = localStorage.getItem(OWNER_KEY) } catch {}
+    if (owner && owner !== accountUid) resetPlayer()
+    let dead = false
+    likeChangesRef.current = new Map()
+    getLikedTrackIds(accountUid).then((ids) => {
+      if (dead) return
+      const set = new Set(ids)
+      if (!owner) {
+        // Первая синхронизация: лайки, которых нет в Яндексе, не теряем молча.
+        const localOnly = [...likedRef.current].filter(id => !set.has(id) && !likeChangesRef.current.has(id))
+        if (localOnly.length) { try { localStorage.setItem('ym-liked-ids-backup', JSON.stringify(localOnly)) } catch {} }
       }
-    } catch {}
-    return nowLiked
-  }, [likedIds])
+      // Лайки, нажатые пока список загружался, важнее загруженного.
+      for (const [id, liked] of likeChangesRef.current) { if (liked) set.add(id); else set.delete(id) }
+      applyLiked(set)
+      try { localStorage.setItem(OWNER_KEY, accountUid) } catch {}
+    }).catch((e) => console.warn('Likes sync failed', e))
+    return () => { dead = true }
+  }, [authStatus, accountUid, applyLiked, resetPlayer])
 
   const isLiked = useCallback((id) => likedIds.has(String(id)), [likedIds])
 
@@ -828,14 +928,16 @@ export function PlayerProvider({ children }) {
 }
 
 export function AuthProvider({ children }) {
-  const [status, setStatus] = useState('loading') // loading | anon | authed
+  const [status, setStatus] = useState('loading') // loading | offline | anon | authed
   const [account, setAccount] = useState(null)
   const [pendingCode, setPendingCode] = useState(null)
   const refresh = useCallback(async () => {
     try {
       const s = await authApi.status()
-      if (s?.authorized) {
-        setAccount(s.account || null)
+      // Страница-заглушка хостинга вместо ответа сервера — это сбой, а не выход из аккаунта.
+      if (typeof s?.authorized !== 'boolean') throw new Error('Unexpected auth response')
+      if (s.authorized) {
+        setAccount(prev => s.account || prev)
         setPendingCode(null)
         if (s.account?.uid) window.__YM_UID__ = s.account.uid
         setStatus('authed')
@@ -845,11 +947,19 @@ export function AuthProvider({ children }) {
       setPendingCode(s?.pendingInfo?.user_code || null)
       return s
     } catch (e) {
-      setStatus('anon'); setAccount(null); return null
+      // Нет связи или сервер просыпается: вход остаётся в силе, просто пробуем позже.
+      setStatus(prev => (prev === 'loading' ? 'offline' : prev))
+      return null
     }
   }, [])
 
   useEffect(() => { refresh() }, [refresh])
+
+  useEffect(() => {
+    if (status !== 'offline') return
+    const id = setInterval(refresh, 4000)
+    return () => clearInterval(id)
+  }, [status, refresh])
 
   // Refresh auth status when tab/window regains focus (important on phones: Yandex may open in another tab/app)
   useEffect(() => {
@@ -884,6 +994,7 @@ export function AuthProvider({ children }) {
   }, [status, pendingCode, refresh])
 
   const logout = useCallback(async () => {
+    window.dispatchEvent(new CustomEvent('ym-logout'))
     try { await authApi.logout() } catch {}
     setAccount(null); setStatus('anon'); setPendingCode(null)
   }, [])
