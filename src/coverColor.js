@@ -62,7 +62,8 @@ const toCss = (vars) => Object.entries(vars).map(([k, v]) => `--${k}:${v}`).join
 
 export function paletteCss(color) {
   const { dark, light } = buildPalette(color)
-  return `:root[data-theme="light"]{${toCss(light)}}:root[data-theme="dark"],:root .fs-player-overlay{${toCss(dark)}}`
+  const bar = toCss({ 'bar-accent': dark.accent, 'on-bar-accent': dark['on-accent'] }) // плеер чёрный в обеих темах
+  return `:root{${bar}}:root[data-theme="light"]{${toCss(light)}}:root[data-theme="dark"],:root .fs-player-overlay{${toCss(dark)}}`
 }
 
 // Самый заметный оттенок картинки, а не средний: среднее почти всегда выходит бурым.
