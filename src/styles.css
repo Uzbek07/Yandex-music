@@ -40,7 +40,7 @@
   --accent: #ffcc00;
   --accent-fill: #ffcc00;
   --accent-soft: #3a3000;
-  --on-accent: #ffffff;
+  --on-accent: #1a1a1a;
   --shadow: 0 1px 2px rgba(0,0,0,.2), 0 8px 24px rgba(0,0,0,.25);
   --shadow-lg: 0 16px 40px rgba(0,0,0,.35);
 }
@@ -111,6 +111,7 @@ ul { list-style: none; margin: 0; padding: 0; }
 /* Common */
 .page-title { font-size: 32px; font-weight: 800; letter-spacing: -0.02em; margin-bottom: 6px; }
 .page-sub { color: var(--text-2); font-size: 15px; margin-bottom: 24px; }
+.home-actions { display: flex; gap: 12px; margin-bottom: 20px; flex-wrap: wrap; }
 .section { margin-top: 32px; }
 .section:first-child { margin-top: 0; }
 .section-head { display:flex; align-items:center; justify-content:space-between; gap:16px; margin-bottom: 16px; }
@@ -475,6 +476,9 @@ ul { list-style: none; margin: 0; padding: 0; }
 
 /* Full Screen Player & Lyrics Overlay */
 .fs-player-overlay {
+  /* Фон здесь всегда тёмный (размытая обложка), поэтому и цвета тёмной темы — в любой теме. */
+  --bg: #0b1220; --surface: #141d31; --surface-2: #19243b; --surface-3: #1f2d47; --field: #1a2540;
+  --text: #f1f5f9; --text-2: #cbd5e1; --muted: #a9b6c9; --border: #22314f; --accent: #ffcc00; color: var(--text);
   position: fixed; inset: 0; z-index: 9999;
   display: flex; flex-direction: column;
   background: var(--bg); overflow: hidden;
@@ -499,6 +503,7 @@ ul { list-style: none; margin: 0; padding: 0; }
 }
 .fs-tab.is-active { background: var(--surface); color: var(--text); box-shadow: var(--shadow-sm); }
 .fs-close { width: 40px; height: 40px; border-radius: 50%; background: rgba(255,255,255,0.08); display: grid; place-items: center; color: var(--text); flex-shrink: 0; }
+.fs-actions { display: flex; gap: 8px; }
 .fs-body { flex: 1; display: flex; flex-direction: column; justify-content: center; overflow: hidden; margin: 8px 0; min-height: 0; }
 .fs-cover-pane { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 16px; justify-content: center; height: 100%; }
 .fs-cover-art { width: min(280px, 68vw); height: min(280px, 68vw); max-height: 45vh; border-radius: 20px; overflow: hidden; box-shadow: 0 15px 40px rgba(0,0,0,0.5); flex-shrink: 0; }
@@ -552,8 +557,7 @@ ul { list-style: none; margin: 0; padding: 0; }
   .player-left .title { font-size: 14px; }
   .player-left .artist { font-size: 12px; }
   .player-left .like-btn { margin-left: 2px; }
-  .cover-expand-overlay { opacity: 1; background: transparent; justify-content: flex-end; padding-right: 4px; color: var(--muted); }
-  .toast { right: 12px; left: 12px; max-width: none; bottom: calc(var(--player-h) + 72px + env(safe-area-inset-bottom)); }
+  .cover-expand-overlay { display: none; }
 }
 
 /* Synced lyrics */
@@ -574,7 +578,7 @@ ul { list-style: none; margin: 0; padding: 0; }
   padding: 12px 14px;
   border-radius: 12px;
   box-shadow: var(--shadow-lg);
-  z-index: 2000;
+  z-index: 10001;
   max-width: min(420px, calc(100vw - 40px));
   font-size: 14px;
   line-height: 1.35;
@@ -589,9 +593,12 @@ ul { list-style: none; margin: 0; padding: 0; }
     min-height: var(--player-h);
     padding: 10px 24px;
     gap: 20px;
-    grid-template-columns: minmax(260px, 1fr) minmax(420px, 1.8fr) minmax(280px, 1fr);
+    /* Правая часть всегда получает столько места, сколько нужно эффектам и громкости. */
+    grid-template-columns: minmax(130px, 1fr) minmax(266px, min(640px, 36vw)) minmax(max-content, 1fr);
     align-items: center;
   }
+  .player-left .cover { position: relative; }
+  .player-left .meta { flex: 0 1 auto; }
   .player-left .cover { width: 60px; height: 60px; border-radius: 12px; }
   .player-left .title { font-size: 15px; }
   .player-left .artist { font-size: 13px; }
@@ -599,11 +606,77 @@ ul { list-style: none; margin: 0; padding: 0; }
   .play-main { width: 46px; height: 46px; }
   .player-progress { max-width: 760px; gap: 12px; }
   .player-progress .time { min-width: 42px; font-size: 12px; }
-  .range.vol { width: 140px; }
+  .range.vol { width: 110px; }
+
+  /* Длинные названия обрезаются, а не растягивают страницу вбок. */
+  .track-table { table-layout: fixed; }
+  .track-table th.hide-narrow { width: 32%; }
+  .card-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 14px; }
+  .home-head { display: flex; align-items: center; justify-content: space-between; gap: 16px 24px; flex-wrap: wrap; margin-bottom: 24px; }
+  .home-head .page-sub, .home-head .home-actions { margin-bottom: 0; }
+
+  /* Полноэкранный плеер на большом экране */
+  .fs-content { max-width: 860px; }
+  .fs-cover-art { width: min(460px, 48vh); height: min(460px, 48vh); max-height: none; }
+  .fs-meta-row { max-width: min(460px, 48vh); }
+  .fs-title { font-size: 22px; }
+  .fs-artist { font-size: 15px; }
+  .fs-lyric-line { font-size: 22px; }
 }
-@media (min-width: 1200px) {
+/* Узкое окно: эффекты в два ряда, чтобы поместились все четыре. */
+@media (min-width: 701px) and (max-width: 1099px) {
+  .player-bar { padding: 8px 14px; gap: 14px; }
+  .player-left { gap: 10px; }
+  .player-left .cover { width: 48px; height: 48px; }
+  .player-left .like-btn { margin-left: 0; }
+  .player-controls { gap: 4px; }
+  .fx-switch { display: inline-grid; grid-template-columns: 1fr 1fr; }
+  .range.vol { width: 70px; }
+}
+@media (min-width: 701px) and (max-width: 960px) {
+  .range.vol { display: none; }
+  /* «Моя волна» есть в меню слева, место отдаём названию песни */
+  .player-controls .icon-btn:first-child { display: none; }
+  .player-bar { gap: 10px; grid-template-columns: minmax(150px, 1fr) minmax(222px, 30vw) max-content; }
+}
+@media (min-width: 1100px) {
+  .player-bar { grid-template-columns: minmax(230px, 1fr) minmax(300px, min(640px, 36vw)) minmax(max-content, 1fr); }
+}
+@media (min-width: 1400px) {
   .player-bar { padding: 10px 28px; gap: 28px; }
   .range.vol { width: 160px; }
+}
+
+/* Кнопки в нижней панели телефона */
+.player-mini { display: none; }
+@media (max-width: 700px) {
+  .player-mini { display: flex; align-items: center; gap: 2px; }
+  .player-mini .play-main { width: 42px; height: 42px; }
+  /* Сообщение — над панелью, чтобы не закрывать эти кнопки */
+  .toast { right: 12px; left: 12px; max-width: none; bottom: calc(var(--player-h) + 96px + env(safe-area-inset-bottom)); }
+}
+
+/* Очередь */
+.queue-shade { position: fixed; inset: 0; z-index: 10000; background: rgba(0,0,0,.35); }
+.queue-panel {
+  position: absolute; top: 12px; right: 12px; bottom: calc(var(--player-h) + 12px);
+  width: min(400px, calc(100vw - 24px)); display: flex; flex-direction: column;
+  background: var(--surface); color: var(--text); border: 1px solid var(--border);
+  border-radius: 18px; box-shadow: var(--shadow-lg); overflow: hidden;
+}
+.queue-head { display: flex; align-items: center; gap: 8px; padding: 14px 10px 10px 18px; }
+.queue-head h2 { flex: 1; font-size: 18px; font-weight: 800; }
+.queue-clear { font-size: 13px; font-weight: 600; color: var(--muted); padding: 8px 10px; border-radius: 8px; }
+.queue-clear:hover { color: var(--text); background: var(--surface-2); }
+.queue-list { flex: 1; overflow-y: auto; padding: 0 8px 12px; -webkit-overflow-scrolling: touch; }
+.queue-label { padding: 12px 10px 6px; font-size: 12px; font-weight: 700; color: var(--muted); }
+.queue-row { display: flex; align-items: center; border-radius: 12px; }
+.queue-row:hover { background: var(--surface-2); }
+.queue-track { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 8px 10px; text-align: left; }
+.queue-row.is-current .track-title { color: var(--accent); }
+.queue-note { padding: 14px 10px; font-size: 13px; line-height: 1.5; color: var(--muted); }
+@media (max-width: 700px) {
+  .queue-panel { inset: auto 0 0 0; width: auto; height: 82dvh; border-radius: 20px 20px 0 0; padding-bottom: env(safe-area-inset-bottom); }
 }
 
 /* Моя волна */

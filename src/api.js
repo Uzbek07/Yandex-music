@@ -160,6 +160,17 @@ export async function prefetchTrackDirect(trackId) {
   return p
 }
 
+// Почему трек не играет: 'gone' — его нет в Яндексе, 'offline' — сбой связи или сервера.
+export async function checkTrack(trackId) {
+  try {
+    await api(`/track/${encodeURIComponent(trackId)}/direct`)
+    return 'ok'
+  } catch (e) {
+    if (e?.status === 401) return 'auth'
+    return [400, 403, 404, 410, 451].includes(e?.status) ? 'gone' : 'offline'
+  }
+}
+
 function normalizeRotorTracks(data) {
   // Yandex Rotor station responses can store tracks in result.sequence,
   // result.tracks, result.station?.tracks, or top-level sequence/tracks.

@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState, useCallback } from 'react'
-import { ym, authApi, audioSrc, prefetchTrackDirect, getWaveTracks, getLikedTrackIds } from './api.js'
+import { ym, authApi, audioSrc, prefetchTrackDirect, getWaveTracks, getLikedTrackIds, checkTrack } from './api.js'
 import { createAudioFx, FX_MODES } from './audioFx.js'
 
 const PlayerCtx = createContext(null)
@@ -146,6 +146,9 @@ export function PlayerProvider({ children }) {
   const playPendingRef = useRef(false)
   const preloadTimerRef = useRef(null)
   const lastRetryAtRef = useRef(0)
+  const skipsRef = useRef(0) // сколько недоступных песен пропущено подряд
+  const originalOrderRef = useRef(Array.isArray(savedRef.current?.originalOrder) ? savedRef.current.originalOrder : null) // id до перемешивания
+  const advanceRef = useRef(null)
 
   function readSavedFxMode() {
     try {
@@ -225,6 +228,7 @@ export function PlayerProvider({ children }) {
       duration: a?.duration || duration || 0,
       volume: volumeRef.current,
       shuffle: shuffleRef.current,
+      originalOrder: originalOrderRef.current,
       repeat: repeatRef.current,
       fxMode: fxModeRef.current,
       savedAt: Date.now(),
@@ -236,23 +240,13 @@ export function PlayerProvider({ children }) {
   const preloadNext = useCallback((q, currentIndex) => {
     if (!q || !q.length) return
     const indices = []
-    if (shuffleRef.current && q.length > 1) {
-      const used = new Set([currentIndex])
-      while (indices.length < 2 && used.size < q.length) {
-        let cand = currentIndex; let guard = 0
-        while (used.has(cand) && guard++ < 30) cand = Math.floor(Math.random() * q.length)
-        if (used.has(cand)) break
-        used.add(cand); indices.push(cand)
+    for (let step = 1; step <= 2; step++) {
+      let ni = currentIndex + step
+      if (ni >= q.length) {
+        if (!repeatRef.current) break
+        ni = ni % q.length
       }
-    } else {
-      for (let step = 1; step <= 2; step++) {
-        let ni = currentIndex + step
-        if (ni >= q.length) {
-          if (repeatRef.current && q.length) ni = ni % q.length
-          else break
-        }
-        if (!indices.includes(ni)) indices.push(ni)
-      }
+      if (!indices.includes(ni)) indices.push(ni)
     }
     for (const idx of indices) {
       const t = q[idx]
@@ -364,13 +358,28 @@ export function PlayerProvider({ children }) {
     playIndexRef.current = playIndex
 
   const playList = useCallback((list, startIndex=0, doShuffle=false, opts = {}) => {
-    let filtered = (list || []).filter(t => t && t.id && t.available !== false)
-    if (filtered.length === 0) return
-    if (doShuffle) filtered = shuffleArray(filtered)
-    setQueue(filtered); queueRef.current = filtered
-    const idx = Math.min(Math.max(0, startIndex), filtered.length-1)
-    playIndex(idx, filtered, opts)
-  }, [playIndex])
+    const all = (list || []).filter(t => t?.id)
+    const playable = all.filter(t => t.available !== false)
+    if (playable.length === 0) { showToast('Эти песни сейчас недоступны.', 'error'); return }
+    let start = 0
+    if (!doShuffle) {
+      // Недоступные песни выпадают из очереди, поэтому ищем саму песню, а не её номер.
+      const wanted = list[startIndex]
+      const following = list.slice(Math.max(0, startIndex)).find(t => t?.id && t.available !== false)
+      start = Math.max(0, playable.indexOf(following))
+      if (wanted?.id && wanted.available === false) showToast(`«${wanted.title}» недоступна, включаю другую.`, 'info')
+    }
+    let q = playable
+    if (doShuffle || shuffleRef.current) {
+      originalOrderRef.current = playable.map(t => String(t.id))
+      q = doShuffle ? shuffleArray(playable) : [playable[start], ...shuffleArray(playable.filter((_, i) => i !== start))]
+      start = 0
+    } else {
+      originalOrderRef.current = null
+    }
+    setQueue(q); queueRef.current = q
+    playIndex(start, q, opts)
+  }, [playIndex, showToast])
   playListRef.current = playList
 
   const playTrack = useCallback((track, list) => {
@@ -493,6 +502,7 @@ export function PlayerProvider({ children }) {
       }
       const cur = currentRef.current
       if (cur?.id) retryRef.current = { trackId: String(cur.id), count: 0 }
+      skipsRef.current = 0
       if (preloadTimerRef.current) clearTimeout(preloadTimerRef.current)
       preloadTimerRef.current = setTimeout(() => {
         preloadTimerRef.current = null
@@ -512,83 +522,64 @@ export function PlayerProvider({ children }) {
       const cur = currentRef.current
       const id = cur?.id != null ? String(cur.id) : null
       if (!id) { setIsBuffering(false); setIsPlaying(false); return }
+      // Трек просто подгружался после открытия страницы: сам он играть не должен.
+      if (!wantPlayingRef.current) { setIsBuffering(false); return }
       if (retryRef.current.trackId !== id) retryRef.current = { trackId: id, count: 0 }
+      const stillWanted = () => audioRef.current && String(currentRef.current?.id) === id && wantPlayingRef.current
+      const stopWith = (msg) => {
+        setIsBuffering(false)
+        setIsPlaying(false)
+        wantPlayingRef.current = false
+        showToast(msg, 'error')
+      }
+      const skip = () => {
+        const limit = Math.min(5, queueRef.current.length)
+        skipsRef.current += 1
+        if (skipsRef.current >= limit) {
+          skipsRef.current = 0
+          stopWith(limit > 1 ? 'Несколько песен подряд недоступны. Попробуйте другой список.' : `«${cur.title}» недоступна.`)
+          return
+        }
+        showToast(`«${cur.title}» недоступна, включаю следующую.`, 'info')
+        advanceRef.current?.('skip')
+      }
 
-      // Retry the same track a few times (stale URL / transient network / mobile hiccup).
-      if (retryRef.current.count < 3) {
-        retryRef.current.count += 1
-        const attempt = retryRef.current.count
-        lastRetryAtRef.current = Date.now()
-        setIsBuffering(true)
-        wantPlayingRef.current = true
+      setIsBuffering(true)
+      lastRetryAtRef.current = Date.now()
+      const attempt = ++retryRef.current.count
+      checkTrack(id).then((state) => {
+        if (!stillWanted()) return
+        if (state === 'gone') { skip(); return }
+        if (state === 'auth') { stopWith('Нужно заново войти в аккаунт.'); return }
+        if (attempt > 3) {
+          // Ссылка есть, а файл не играет — пропускаем. Нет связи — ждём, а не листаем всю очередь.
+          if (state === 'ok') skip()
+          else stopWith('Нет связи с сервером. Нажмите Play, чтобы попробовать ещё раз.')
+          return
+        }
         setTimeout(() => {
+          if (!stillWanted()) return
           const a2 = audioRef.current
-          if (!a2 || String(currentRef.current?.id) !== id || !wantPlayingRef.current) return
           try { a2.pause(); a2.src = audioSrc(id) } catch {}
+          wantPlayingRef.current = true
           playPendingRef.current = true
           const p = a2.play()
           if (p && typeof p.catch === 'function') p.catch(() => { playPendingRef.current = false })
         }, attempt === 1 ? 600 : 1800)
-        return
-      }
-      setIsBuffering(false)
-      setIsPlaying(false)
-      wantPlayingRef.current = false
-
-      // If auth expired, ask user to re-login instead of looping errors.
-      try {
-        fetch('/api/auth/status', { credentials: 'include' })
-          .then(r => r.json())
-          .then((d) => { if (d && d.authorized === false) window.dispatchEvent(new CustomEvent('ym-auth-expired')) })
-          .catch(() => {})
-      } catch {}
-
-      showToast('Не удалось воспроизвести этот трек. Нажмите Play для повтора (или выберите другой трек).', 'error')
+      })
     }
     const onEnd = () => {
       lastPosRef.current = 0
       resumePosRef.current = null
-      const q = queueRef.current; const i = indexRef.current
-      const wave = waveRef.current.active
-      if (!q.length) { wantPlayingRef.current = false; setIsPlaying(false); setIsBuffering(false); return }
-      if (!wave && repeatRef.current) {
+      if (!queueRef.current.length) { wantPlayingRef.current = false; setIsPlaying(false); setIsBuffering(false); return }
+      if (!waveRef.current.active && repeatRef.current) {
         wantPlayingRef.current = true
         moveTo(0)
         const p = a.play()
         if (p && typeof p.catch === 'function') p.catch(() => { wantPlayingRef.current = false; setIsPlaying(false) })
         return
       }
-      let next = i + 1
-      if (!wave && shuffleRef.current && q.length > 1) {
-        let n = i; let guard = 0
-        while (n === i && guard++ < 20) n = Math.floor(Math.random() * q.length)
-        next = n
-      }
-      if (next < q.length) {
-        playIndexRef.current?.(next, q, { keepWave: wave })
-        if (wave && (q.length - 1 - next) <= 2) maybeExtendWaveRef.current?.('end')
-      } else if (wave) {
-        wantPlayingRef.current = true
-        setIsBuffering(true)
-        ;(async () => {
-          const before = (queueRef.current || []).length
-          await maybeExtendWaveRef.current?.('end')
-          const q2 = queueRef.current || []
-          if (q2.length > before) playIndexRef.current?.(before, q2, { keepWave: true })
-          else {
-            wantPlayingRef.current = false
-            clearStartTimeout()
-            setIsPlaying(false)
-            setIsBuffering(false)
-            showToastRef.current?.('Поток «Моя волна» временно недоступен.', 'error')
-          }
-        })()
-      } else {
-        wantPlayingRef.current = false
-        clearStartTimeout()
-        setIsPlaying(false)
-        setIsBuffering(false)
-      }
+      advanceRef.current?.('end')
     }
 
     a.addEventListener('timeupdate', onTime)
@@ -676,13 +667,15 @@ export function PlayerProvider({ children }) {
     setWaveActive(false)
   }, [])
 
-  const appendWaveTracks = useCallback(async (seedTrackId = null) => {
+  const appendWaveTracks = useCallback((seedTrackId = null) => {
     const wr = waveRef.current
-    if (!wr.active || wr.loading) return []
+    if (!wr.active) return Promise.resolve([])
+    if (wr.loading) return wr.promise || Promise.resolve([])
     wr.loading = true
-    try {
+    wr.promise = (async () => { try {
       const res = await getWaveTracks({ queueTrackId: seedTrackId })
       const got = Array.isArray(res?.tracks) ? res.tracks : []
+      if (waveRef.current !== wr || !wr.active) return [] // волну уже выключили
       if (res?.batchId) wr.batchId = res.batchId
       if (!got.length) return []
       // Dedupe against recent queue tail to avoid immediate repeats.
@@ -698,7 +691,8 @@ export function PlayerProvider({ children }) {
       return []
     } finally {
       wr.loading = false
-    }
+    } })()
+    return wr.promise
   }, [])
 
   const prefetchWave = useCallback(async ({ force = false } = {}) => {
@@ -724,7 +718,7 @@ export function PlayerProvider({ children }) {
       // Start synchronously inside the user gesture for mobile autoplay.
       waveRef.current = { active: true, batchId: seed.batchId, loading: false, station: 'user:onyourwave' }
       setWaveActive(true)
-      setShuffle(false); shuffleRef.current = false
+      setShuffle(false); shuffleRef.current = false; originalOrderRef.current = null
       setRepeat(false); repeatRef.current = false
       setQueue(seed.tracks); queueRef.current = seed.tracks
       playIndex(0, seed.tracks, { keepWave: true })
@@ -735,7 +729,7 @@ export function PlayerProvider({ children }) {
 
     waveRef.current = { active: true, batchId: null, loading: false, station: 'user:onyourwave' }
     setWaveActive(true)
-    setShuffle(false); shuffleRef.current = false
+    setShuffle(false); shuffleRef.current = false; originalOrderRef.current = null
     setRepeat(false); repeatRef.current = false
     setIsBuffering(true)
     wantPlayingRef.current = true
@@ -766,7 +760,7 @@ export function PlayerProvider({ children }) {
 
   const maybeExtendWave = useCallback(async (reason = 'next') => {
     const wr = waveRef.current
-    if (!wr.active || wr.loading) return
+    if (!wr.active) return
     const q = queueRef.current || []
     const i = indexRef.current
     const remaining = q.length - 1 - i
@@ -777,27 +771,87 @@ export function PlayerProvider({ children }) {
 
   maybeExtendWaveRef.current = maybeExtendWave
 
-  const next = useCallback(() => {
+  // Переход к следующей песне. reason: 'next' — кнопка, 'end' — песня кончилась, 'skip' — недоступна.
+  const advance = useCallback((reason) => {
     const q = queueRef.current; const i = indexRef.current
     if (!q.length) return
-    let n = i + 1
-    if (!waveRef.current.active && shuffleRef.current && q.length > 1) { let cand=i; let guard=0; while(cand===i && guard++<20) cand=Math.floor(Math.random()*q.length); n=cand }
-    if (n < q.length) {
-      playIndex(n)
-      if (waveRef.current.active && (q.length - 1 - n) <= 2) { maybeExtendWave('next') }
-    } else if (waveRef.current.active) {
+    const wave = waveRef.current.active
+    const stop = () => {
+      wantPlayingRef.current = false
+      clearStartTimeout()
+      setIsPlaying(false); setIsBuffering(false)
+    }
+    if (i + 1 < q.length) {
+      playIndex(i + 1)
+      if (wave) maybeExtendWave('next')
+    } else if (wave) {
       // End of wave queue: fetch more, then continue.
-      (async () => {
-        const before = queueRef.current.length
-        await maybeExtendWave('end')
-        const q2 = queueRef.current
-        if (q2.length > before) playIndex(before, q2)
-        else { wantPlayingRef.current = false; setIsPlaying(false); setIsBuffering(false); showToast('Поток «Моя волна» временно недоступен.', 'error') }
-      })()
+      wantPlayingRef.current = true
+      setIsBuffering(true)
+      const before = q.length
+      maybeExtendWave('end').then(() => {
+        if (!waveRef.current.active || indexRef.current !== i) return
+        if (queueRef.current.length > before) playIndex(before)
+        else { stop(); showToast('Поток «Моя волна» временно недоступен.', 'error') }
+      })
+    } else if (shuffleRef.current && q.length > 1) {
+      // Все песни прозвучали по разу: новый круг в новом порядке, без повтора последней.
+      const last = q[i]
+      const again = [...shuffleArray(q.filter((_, k) => k !== i)), last]
+      setQueue(again); queueRef.current = again
+      playIndex(0)
     } else if (repeatRef.current) {
       playIndex(0)
+    } else if (reason !== 'next') {
+      stop()
     }
-  }, [playIndex, maybeExtendWave, showToast])
+  }, [playIndex, maybeExtendWave, showToast, clearStartTimeout])
+  advanceRef.current = advance
+
+  const next = useCallback(() => advance('next'), [advance])
+
+  const playFromQueue = useCallback((pos) => {
+    if (pos === indexRef.current || !queueRef.current[pos]) return
+    playIndex(pos)
+    if (waveRef.current.active) maybeExtendWave('next')
+  }, [playIndex, maybeExtendWave])
+
+  const removeFromQueue = useCallback((pos) => {
+    const q = queueRef.current
+    if (pos <= indexRef.current || pos >= q.length) return
+    const rest = q.filter((_, k) => k !== pos)
+    setQueue(rest); queueRef.current = rest
+    persistState()
+    if (waveRef.current.active) maybeExtendWave('next')
+  }, [persistState, maybeExtendWave])
+
+  const clearUpcoming = useCallback(() => {
+    const rest = queueRef.current.slice(0, indexRef.current + 1)
+    setQueue(rest); queueRef.current = rest
+    persistState()
+  }, [persistState])
+
+  // Порядок меняется сразу, поэтому в очереди видно, что действительно прозвучит дальше.
+  const applyShuffle = useCallback((on) => {
+    if (on === shuffleRef.current) return
+    shuffleRef.current = on
+    setShuffle(on)
+    const q = queueRef.current; const i = indexRef.current
+    let order = q
+    if (on) {
+      originalOrderRef.current = q.map(t => String(t.id))
+      if (q[i]) order = [q[i], ...shuffleArray(q.filter((_, k) => k !== i))]
+    } else if (originalOrderRef.current) {
+      const pos = new Map(originalOrderRef.current.map((id, k) => [id, k]))
+      const at = (t) => pos.get(String(t.id)) ?? Infinity
+      order = q.slice().sort((x, y) => (at(x) === at(y) ? 0 : at(x) - at(y)))
+      originalOrderRef.current = null
+    }
+    const ni = q[i] ? order.indexOf(q[i]) : i
+    setQueue(order); queueRef.current = order
+    setIndex(ni); indexRef.current = ni
+    persistState()
+  }, [persistState])
 
   const prev = useCallback(() => {
     const a = audioRef.current; const i = indexRef.current
@@ -854,6 +908,7 @@ export function PlayerProvider({ children }) {
     if (preloadTimerRef.current) { clearTimeout(preloadTimerRef.current); preloadTimerRef.current = null }
     stopWave()
     waveSeedRef.current = null
+    originalOrderRef.current = null
     lastPosRef.current = 0
     resumePosRef.current = null
     queueRef.current = []; indexRef.current = -1; currentRef.current = null
@@ -910,11 +965,12 @@ export function PlayerProvider({ children }) {
     current, queue, index, isPlaying, isBuffering, progress, duration, volume, shuffle, repeat,
     fxMode, setFxMode, FX_MODES,
     likedIds, playTrack, playList, togglePlay, next, prev, seek, setVolume,
+    playFromQueue, removeFromQueue, clearUpcoming,
     waveActive, startWave, stopWave, prefetchWave,
     setShuffle: (v) => {
       const nv = typeof v === 'function' ? v(shuffleRef.current) : v
       if (nv && waveRef.current.active) stopWave()
-      setShuffle(nv)
+      applyShuffle(!!nv)
     },
     setRepeat: (v) => {
       const nv = typeof v === 'function' ? v(repeatRef.current) : v
@@ -922,7 +978,7 @@ export function PlayerProvider({ children }) {
       setRepeat(nv)
     },
     toggleLike, isLiked, fmtTime, audioRef,
-  }), [current, queue, index, isPlaying, isBuffering, progress, duration, volume, shuffle, repeat, fxMode, setFxMode, likedIds, playTrack, playList, togglePlay, next, prev, seek, toggleLike, isLiked, waveActive, startWave, stopWave, prefetchWave])
+  }), [current, queue, index, isPlaying, isBuffering, progress, duration, volume, shuffle, repeat, fxMode, setFxMode, likedIds, playTrack, playList, togglePlay, next, prev, seek, playFromQueue, removeFromQueue, clearUpcoming, applyShuffle, toggleLike, isLiked, waveActive, startWave, stopWave, prefetchWave])
 
   return <PlayerCtx.Provider value={value}>{children}</PlayerCtx.Provider>
 }
