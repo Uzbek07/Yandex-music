@@ -4,6 +4,8 @@ import { Home, Search, Heart, UserRound, LogOut, Radio, ListMusic } from 'lucide
 import { AuthProvider, PlayerProvider, ToastProvider, useAuth } from './store.jsx'
 import PlayerBar from './components/PlayerBar.jsx'
 import MediaKeys from './components/MediaKeys.jsx'
+import CoverColor from './components/CoverColor.jsx'
+import { syncThemeColor } from './coverColor.js'
 import HomePage from './pages/HomePage.jsx'
 import SearchPage from './pages/SearchPage.jsx'
 import LikedPage from './pages/LikedPage.jsx'
@@ -21,8 +23,7 @@ function useTheme() {
     const apply = () => {
       const dark = mode === 'dark' || (mode === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches)
       document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light')
-      const meta = document.querySelector('meta[name="theme-color"]')
-      if (meta) meta.setAttribute('content', dark ? '#0b1220' : '#f8fafc')
+      syncThemeColor()
     }
     apply()
     localStorage.setItem('ym-theme-mode', mode)
@@ -44,7 +45,7 @@ function Sidebar() {
   return (
     <aside className="sidebar">
       <div className="brand">
-        <div style={{width:38,height:38,borderRadius:10,background:'linear-gradient(135deg,#ffcc00,#ff5c00)',display:'grid',placeItems:'center',color:'#111',fontWeight:900,fontSize:18}}>Я</div>
+        <div className="brand-mark">Я</div>
         <span>Моя Музыка</span>
       </div>
       <nav className="nav">
@@ -84,6 +85,7 @@ function Shell({ theme }) {
   return (
     <div className="app">
       <MediaKeys />
+      <CoverColor />
       <Sidebar />
       <main className="main">
         <Routes>
