@@ -75,10 +75,13 @@ export default function HomePage() {
 
   return (
     <div>
-      <h1 className="page-title">Привет, {name} 👋</h1>
-      <p className="page-sub">Ваша Яндекс Музыка — в удобном десктоп-плеере.</p>
+      <div className="home-head">
+      <div>
+        <h1 className="page-title">Привет, {name} 👋</h1>
+        <p className="page-sub">Ваша Яндекс Музыка — в удобном десктоп-плеере.</p>
+      </div>
 
-      <div style={{display:'flex', gap:12, marginBottom:20, flexWrap:'wrap'}}>
+      <div className="home-actions">
         <button className="btn btn-primary" onClick={() => nav('/wave')}>
           <Radio size={18} /> {waveActive ? 'Моя волна играет' : 'Моя волна'}
         </button>
@@ -87,6 +90,7 @@ export default function HomePage() {
             <Play size={18} fill="currentColor" /> Играть чарт
           </button>
         )}
+      </div>
       </div>
 
       {loading ? <div className="spinner" /> : err ? (
