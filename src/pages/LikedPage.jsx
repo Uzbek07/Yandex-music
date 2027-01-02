@@ -51,8 +51,8 @@ export default function LikedPage() {
 
   return (
     <div>
-      <div className="hero" style={{minHeight:160}}>
-        <div className="hero-cover" style={{background:'linear-gradient(135deg, #ffcc00, #ff5c00)', color:'#111'}}>
+      <div className="hero">
+        <div className="hero-cover is-liked">
           <Heart size={72} fill="currentColor" />
         </div>
         <div className="hero-info">

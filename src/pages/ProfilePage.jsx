@@ -21,7 +21,7 @@ export default function ProfilePage({ theme }) {
 
       <div className="profile-card">
         <div className="profile-head">
-          <div className="profile-ava" style={{background:'linear-gradient(135deg,#ffcc00,#ff5c00)', color:'#111'}}>{initial}</div>
+          <div className="profile-ava">{initial}</div>
           <div>
             <div className="profile-name">{name}</div>
             {handle && <div className="profile-sub">{handle}</div>}

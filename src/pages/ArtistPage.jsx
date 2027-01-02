@@ -73,8 +73,8 @@ export default function ArtistPage() {
           <div className="card-grid">
             {albums.map(a => (
               <Link key={a.id} className="artist-card" to={`/album/${a.id}`}>
-                <div className="photo" style={{borderRadius:16}}>
-                  {a.cover ? <img src={a.cover} alt="" /> : <div className="ph-fallback" style={{borderRadius:16}}>{a.title.charAt(0)}</div>}
+                <div className="photo is-square">
+                  {a.cover ? <img src={a.cover} alt="" /> : <div className="ph-fallback">{a.title.charAt(0)}</div>}
                 </div>
                 <div className="name">{a.title}</div>
                 <div className="meta">{a.year || a.genre || ''}</div>

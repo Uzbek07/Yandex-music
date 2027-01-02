@@ -127,7 +127,7 @@ export default function LoginPage() {
   return (
     <div className="login-screen">
       <div className="login-card">
-        <div className="logo" style={{width:84,height:84,borderRadius:22,margin:'0 auto 20px',display:'grid',placeItems:'center',background:'linear-gradient(135deg,#ffcc00,#ff5c00)',color:'#111',fontWeight:900,fontSize:42}}>Я</div>
+        <div className="brand-mark is-big">Я</div>
         <h1>Вход в Музыку</h1>
         <p className="lead">
           Войдите с помощью Яндекс ID, чтобы слушать любимые треки и плейлисты.
