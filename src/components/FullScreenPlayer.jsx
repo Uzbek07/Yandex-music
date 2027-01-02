@@ -2,6 +2,19 @@
 import { X, Play, Pause, SkipBack, SkipForward, Shuffle, Repeat1, Mic, Heart, LoaderCircle, ListMusic } from 'lucide-react'
 import { getTrackLyrics, coverUrl } from '../api.js'
 
+const WIDE = '(min-width: 1000px) and (min-height: 560px)'
+
+function useWide() {
+  const [wide, setWide] = useState(() => !!window.matchMedia?.(WIDE).matches)
+  useEffect(() => {
+    const mq = window.matchMedia?.(WIDE)
+    const onChange = () => setWide(mq.matches)
+    mq?.addEventListener?.('change', onChange)
+    return () => mq?.removeEventListener?.('change', onChange)
+  }, [])
+  return wide
+}
+
 export default function FullScreenPlayer({ player, onClose, onQueue }) {
   const t = player.current
   const [lyrics, setLyrics] = useState('')
@@ -9,6 +22,9 @@ export default function FullScreenPlayer({ player, onClose, onQueue }) {
   const [hasSync, setHasSync] = useState(false)
   const [loadingLyrics, setLoadingLyrics] = useState(false)
   const [tab, setTab] = useState('cover') // 'cover' | 'lyrics'
+  const wide = useWide() // на большом экране обложка и текст рядом, без вкладок
+  const showCover = wide || tab === 'cover'
+  const showLyrics = wide || tab === 'lyrics'
   const lyricsBoxRef = useRef(null)
   const activeLineRef = useRef(null)
   const manualUntilRef = useRef(0) // человек листает текст сам — не дёргаем его обратно
@@ -57,7 +73,7 @@ export default function FullScreenPlayer({ player, onClose, onQueue }) {
   })()
 
   useEffect(() => {
-    if (tab !== 'lyrics' || !hasSync) return
+    if (!showLyrics || !hasSync) return
     const el = activeLineRef.current
     const box = lyricsBoxRef.current
     if (!box || Date.now() < manualUntilRef.current) return
@@ -65,18 +81,18 @@ export default function FullScreenPlayer({ player, onClose, onQueue }) {
     // keep active line near middle
     const top = box.scrollTop + el.getBoundingClientRect().top - box.getBoundingClientRect().top - box.clientHeight * 0.35
     box.scrollTo({ top: Math.max(0, top), behavior: 'smooth' })
-  }, [activeIndex, tab, hasSync, t?.id])
+  }, [activeIndex, showLyrics, wide, hasSync, t?.id])
 
   // Нет разметки по времени: плавно листаем обычный текст по ходу песни.
   useEffect(() => {
     const box = lyricsBoxRef.current
-    if (tab !== 'lyrics' || hasSync || loadingLyrics || !box || !player.duration) return
+    if (!showLyrics || hasSync || loadingLyrics || !box || !player.duration) return
     if (Date.now() < manualUntilRef.current) return
     const max = box.scrollHeight - box.clientHeight
     if (max <= 0) return
     const part = Math.min(1, Math.max(0, (player.progress / player.duration - 0.08) / 0.84))
     box.scrollTo({ top: max * part, behavior: 'smooth' })
-  }, [player.progress, player.duration, tab, hasSync, loadingLyrics])
+  }, [player.progress, player.duration, showLyrics, hasSync, loadingLyrics])
 
   if (!t) return null
 
@@ -88,12 +104,12 @@ export default function FullScreenPlayer({ player, onClose, onQueue }) {
       <div className="fs-backdrop" style={{ backgroundImage: `url(${cover})` }} />
       <div className="fs-content">
         <div className="fs-header">
-          <div className="fs-tabs">
+          {wide ? <span /> : <div className="fs-tabs">
             <button className={`fs-tab ${tab==='cover'?'is-active':''}`} onClick={()=>setTab('cover')}>Обложка</button>
             <button className={`fs-tab ${tab==='lyrics'?'is-active':''}`} onClick={()=>setTab('lyrics')}>
               <Mic size={16} /> Текст песни
             </button>
-          </div>
+          </div>}
           <div className="fs-actions">
             <button className="fs-close" onClick={onQueue} title="Очередь">
               <ListMusic size={20} />
@@ -104,8 +120,8 @@ export default function FullScreenPlayer({ player, onClose, onQueue }) {
           </div>
         </div>
 
-        <div className="fs-body">
-          {tab === 'cover' ? (
+        <div className={`fs-body ${wide ? 'is-split' : ''}`}>
+          {showCover && (
             <div className="fs-cover-pane">
               <div className="fs-cover-art">
                 <img src={cover} alt={t.title} />
@@ -120,7 +136,8 @@ export default function FullScreenPlayer({ player, onClose, onQueue }) {
                 </button>
               </div>
             </div>
-          ) : (
+          )}
+          {showLyrics && (
             <div className="fs-lyrics-pane">
               <div className="fs-lyrics-title">{t.title} — {t.artistText}</div>
               <div className="fs-lyrics-box" ref={lyricsBoxRef} onWheel={holdScroll} onTouchMove={holdScroll} onPointerDown={holdScroll}>
