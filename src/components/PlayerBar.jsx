@@ -1,8 +1,9 @@
 import React, { useState } from 'react'
-import { Play, Pause, SkipBack, SkipForward, Shuffle, Repeat1, Volume2, Volume1, VolumeX, Heart, Music2, Maximize2, LoaderCircle, Radio } from 'lucide-react'
+import { Play, Pause, SkipBack, SkipForward, Shuffle, Repeat1, Volume2, Volume1, VolumeX, Heart, Music2, Maximize2, LoaderCircle, Radio, ListMusic } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { usePlayer } from '../store.jsx'
 import FullScreenPlayer from './FullScreenPlayer.jsx'
+import QueuePanel from './QueuePanel.jsx'
 
 function fmt(sec) {
   if (!isFinite(sec) || sec < 0) return '0:00'
@@ -14,6 +15,7 @@ export default function PlayerBar() {
   const p = usePlayer()
   const t = p.current
   const [fsOpen, setFsOpen] = useState(false)
+  const [queueOpen, setQueueOpen] = useState(false)
 
   const title = t ? t.title : 'Трек не выбран'
   const artist = t ? t.artistText : 'Выберите музыку для воспроизведения'
@@ -72,7 +74,20 @@ export default function PlayerBar() {
           </div>
         </div>
 
+        {/* Только на телефоне: пауза и «вперёд» без открытия плеера на весь экран */}
+        <div className="player-mini">
+          <button className="play-main" onClick={p.togglePlay} disabled={!t} aria-label={p.isPlaying ? 'Пауза' : 'Играть'}>
+            {p.isBuffering ? <LoaderCircle size={20} className="spin" /> : (p.isPlaying ? <Pause size={20} fill="currentColor" /> : <Play size={20} fill="currentColor" style={{marginLeft:2}} />)}
+          </button>
+          <button className="icon-btn" onClick={p.next} disabled={!t} aria-label="Следующий">
+            <SkipForward size={22} fill="currentColor" />
+          </button>
+        </div>
+
         <div className="player-right">
+          <button className={`icon-btn ${queueOpen?'is-on':''}`} onClick={() => setQueueOpen(v => !v)} disabled={!t} title="Очередь" aria-pressed={queueOpen}>
+            <ListMusic size={18} />
+          </button>
           <div className="fx-switch" role="group" aria-label="Эффект звука">
             {p.FX_MODES.map(m => (
               <button key={m.id} className={p.fxMode === m.id ? 'is-active' : ''}
@@ -92,7 +107,8 @@ export default function PlayerBar() {
         </div>
       </div>
 
-      {fsOpen && <FullScreenPlayer player={p} onClose={() => setFsOpen(false)} />}
+      {fsOpen && <FullScreenPlayer player={p} onClose={() => setFsOpen(false)} onQueue={() => setQueueOpen(true)} />}
+      {queueOpen && t && <QueuePanel player={p} onClose={() => setQueueOpen(false)} />}
     </>
   )
 }

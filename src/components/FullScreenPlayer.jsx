@@ -1,8 +1,8 @@
 ﻿import React, { useEffect, useRef, useState } from 'react'
-import { X, Play, Pause, SkipBack, SkipForward, Shuffle, Repeat1, Mic, Heart, LoaderCircle } from 'lucide-react'
+import { X, Play, Pause, SkipBack, SkipForward, Shuffle, Repeat1, Mic, Heart, LoaderCircle, ListMusic } from 'lucide-react'
 import { getTrackLyrics, coverUrl } from '../api.js'
 
-export default function FullScreenPlayer({ player, onClose }) {
+export default function FullScreenPlayer({ player, onClose, onQueue }) {
   const t = player.current
   const [lyrics, setLyrics] = useState('')
   const [synced, setSynced] = useState([])
@@ -79,9 +79,14 @@ export default function FullScreenPlayer({ player, onClose }) {
               <Mic size={16} /> Текст песни
             </button>
           </div>
-          <button className="fs-close" onClick={onClose} title="Закрыть">
-            <X size={24} />
-          </button>
+          <div className="fs-actions">
+            <button className="fs-close" onClick={onQueue} title="Очередь">
+              <ListMusic size={20} />
+            </button>
+            <button className="fs-close" onClick={onClose} title="Закрыть">
+              <X size={24} />
+            </button>
+          </div>
         </div>
 
         <div className="fs-body">
