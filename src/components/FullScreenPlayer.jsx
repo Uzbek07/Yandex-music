@@ -11,6 +11,8 @@ export default function FullScreenPlayer({ player, onClose, onQueue }) {
   const [tab, setTab] = useState('cover') // 'cover' | 'lyrics'
   const lyricsBoxRef = useRef(null)
   const activeLineRef = useRef(null)
+  const manualUntilRef = useRef(0) // человек листает текст сам — не дёргаем его обратно
+  const holdScroll = () => { manualUntilRef.current = Date.now() + 4000 }
 
   useEffect(() => {
     if (!t?.id) return
@@ -19,6 +21,7 @@ export default function FullScreenPlayer({ player, onClose, onQueue }) {
     setLyrics('')
     setSynced([])
     setHasSync(false)
+    manualUntilRef.current = 0
     getTrackLyrics(t.id)
       .then((res) => {
         if (cancelled) return
@@ -57,11 +60,23 @@ export default function FullScreenPlayer({ player, onClose, onQueue }) {
     if (tab !== 'lyrics' || !hasSync) return
     const el = activeLineRef.current
     const box = lyricsBoxRef.current
-    if (!el || !box) return
+    if (!box || Date.now() < manualUntilRef.current) return
+    if (!el) { box.scrollTo({ top: 0, behavior: 'smooth' }); return }
     // keep active line near middle
-    const top = el.offsetTop - box.clientHeight * 0.35
+    const top = box.scrollTop + el.getBoundingClientRect().top - box.getBoundingClientRect().top - box.clientHeight * 0.35
     box.scrollTo({ top: Math.max(0, top), behavior: 'smooth' })
   }, [activeIndex, tab, hasSync, t?.id])
+
+  // Нет разметки по времени: плавно листаем обычный текст по ходу песни.
+  useEffect(() => {
+    const box = lyricsBoxRef.current
+    if (tab !== 'lyrics' || hasSync || loadingLyrics || !box || !player.duration) return
+    if (Date.now() < manualUntilRef.current) return
+    const max = box.scrollHeight - box.clientHeight
+    if (max <= 0) return
+    const part = Math.min(1, Math.max(0, (player.progress / player.duration - 0.08) / 0.84))
+    box.scrollTo({ top: max * part, behavior: 'smooth' })
+  }, [player.progress, player.duration, tab, hasSync, loadingLyrics])
 
   if (!t) return null
 
@@ -108,7 +123,7 @@ export default function FullScreenPlayer({ player, onClose, onQueue }) {
           ) : (
             <div className="fs-lyrics-pane">
               <div className="fs-lyrics-title">{t.title} — {t.artistText}</div>
-              <div className="fs-lyrics-box" ref={lyricsBoxRef}>
+              <div className="fs-lyrics-box" ref={lyricsBoxRef} onWheel={holdScroll} onTouchMove={holdScroll} onPointerDown={holdScroll}>
                 {loadingLyrics ? (
                   <div className="spinner" style={{margin:'40px auto'}} />
                 ) : hasSync ? (
@@ -120,7 +135,7 @@ export default function FullScreenPlayer({ player, onClose, onQueue }) {
                           key={`${i}-${line.time}`}
                           ref={active ? activeLineRef : null}
                           className={`fs-lyric-line ${active ? 'is-active' : ''} ${i < activeIndex ? 'is-past' : ''}`}
-                          onClick={() => line.time != null && player.seek(line.time)}
+                          onClick={() => { manualUntilRef.current = 0; player.seek(line.time) }}
                         >
                           {line.text || '♪'}
                         </div>
@@ -132,7 +147,7 @@ export default function FullScreenPlayer({ player, onClose, onQueue }) {
                 )}
               </div>
               {!loadingLyrics && !hasSync && lyrics && !lyrics.toLowerCase().includes('недоступ') && !lyrics.toLowerCase().includes('не удалось') && !lyrics.toLowerCase().includes('нужно войти') && (
-                <div className="fs-lyrics-note">Для этого трека нет синхронной разметки времени, показан обычный текст.</div>
+                <div className="fs-lyrics-note">Для этой песни Яндекс не даёт разметку по времени, поэтому текст прокручивается примерно.</div>
               )}
             </div>
           )}
