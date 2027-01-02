@@ -408,13 +408,13 @@ async function refreshYandexToken(session) {
   return null;
 }
 
-async function ymFetch(apiPath, { method='GET', query=null, body=null, contentType=null, token=null, session=null } = {}) {
+async function ymFetch(apiPath, { method='GET', query=null, body=null, contentType=null, token=null, session=null, client='YandexMusicDesktop/1.0.0' } = {}) {
   const url = new URL(YM_API + apiPath);
   if (query) for (const [k,v] of Object.entries(query)) if (v !== undefined && v !== null) url.searchParams.set(k, String(v));
   const headers = {
     'Authorization': `OAuth ${token || session?.access_token}`,
     'Accept': 'application/json',
-    'X-Yandex-Music-Client': 'YandexMusicDesktop/1.0.0',
+    'X-Yandex-Music-Client': client,
   };
   let payload = null;
   if (body && typeof body === 'object' && !(body instanceof Buffer)) { headers['content-type'] = 'application/x-www-form-urlencoded'; payload = Buffer.from(new URLSearchParams(Object.entries(body).map(([k,v])=>[k, String(v)])).toString()); }
@@ -549,11 +549,21 @@ async function downloadLyricsText(downloadUrl) {
   return dl.body.toString('utf-8').replace(/^\uFEFF/, '').trim();
 }
 
+// Yandex returns lyrics (and their timing) only for signed requests: without timeStamp and sign it answers 400.
+function signLyricsRequest(trackId) {
+  const timeStamp = Math.floor(Date.now() / 1000);
+  const sign = crypto.createHmac('sha256', 'p93jhgh689SBReK6ghtw62').update(`${trackId}${timeStamp}`).digest('base64');
+  return { timeStamp, sign };
+}
+
 async function getTrackLyrics(trackId, session = null) {
   const id = encodeURIComponent(String(trackId));
 
   const fetchLyrics = async (format) => {
-    const r = await ymFetch(`/tracks/${id}/lyrics`, { query: { format }, session });
+    const r = await ymFetch(`/tracks/${id}/lyrics`, {
+      query: { format, ...signLyricsRequest(trackId) }, session, client: 'YandexMusicAndroid/24023621',
+    });
+    if (r.status !== 200 && r.status !== 404) console.warn(`Lyrics ${format}: Yandex answered ${r.status}`);
     if (r.status !== 200) return { r, data: null, text: '' };
     const data = r.data?.result || r.data || {};
     let text = '';
@@ -569,11 +579,7 @@ async function getTrackLyrics(trackId, session = null) {
   let lrcRes = null;
   try { lrcRes = await fetchLyrics('LRC'); } catch {}
 
-  let textRes = null;
-  try { textRes = await fetchLyrics('TEXT'); } catch {}
-
   const lrcText = (lrcRes?.text || '').trim();
-  const plainText = (textRes?.text || '').trim();
 
   // Some tracks return timestamps even in TEXT, or only in LRC.
   const lrcSynced = lrcText ? parseLrc(lrcText) : [];
@@ -585,6 +591,10 @@ async function getTrackLyrics(trackId, session = null) {
       source: 'lyrics-lrc',
     };
   }
+
+  let textRes = null;
+  try { textRes = await fetchLyrics('TEXT'); } catch {}
+  const plainText = (textRes?.text || '').trim();
 
   const textSynced = plainText ? parseLrc(plainText) : [];
   if (textSynced.length) {
