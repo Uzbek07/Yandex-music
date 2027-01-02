@@ -79,10 +79,10 @@ function trackStats(req, url) {
   if (url.pathname.startsWith('/api/audio/')) stats.audioRequests += 1;
 
   const ip = getClientIp(req);
-  stats.ipHitsToday.set(ip, (stats.ipHitsToday.get(ip) || 0) + 1);
+  if (stats.ipHitsToday.has(ip) || stats.ipHitsToday.size < MAX_STATS_ENTRIES) stats.ipHitsToday.set(ip, (stats.ipHitsToday.get(ip) || 0) + 1);
 
   const sid = getSid(req);
-  if (sid) {
+  if (sid && (stats.uniqueSidsTotal.has(sid) || stats.uniqueSidsTotal.size < MAX_STATS_ENTRIES)) {
     stats.uniqueSidsTotal.add(sid);
     stats.uniqueSidsToday.add(sid);
     stats.lastSeenBySid.set(sid, Date.now());
@@ -124,6 +124,11 @@ function getStatsSnapshot() {
 
 function ensureData() { fs.mkdirSync(DATA_DIR, { recursive: true }); }
 
+// Returns null instead of throwing on malformed %-encoding.
+function safeDecode(v) {
+  try { return decodeURIComponent(v); } catch { return null; }
+}
+
 function parseCookies(req) {
   const out = {};
   const raw = req.headers?.cookie;
@@ -133,12 +138,13 @@ function parseCookies(req) {
     if (i < 0) continue;
     const k = part.slice(0, i).trim();
     const v = part.slice(i + 1).trim();
-    if (k) out[k] = decodeURIComponent(v);
+    if (k) out[k] = safeDecode(v) ?? v;
   }
   return out;
 }
 
 function getSid(req) {
+  if (req.ymSid) return req.ymSid; // created earlier while handling this same request
   const cookies = parseCookies(req);
   const sid = cookies[SID_COOKIE];
   if (sid && sessions.has(sid)) return sid;
@@ -260,13 +266,13 @@ function readAuthCookie(req) {
 
 function ensureSid(req, res) {
   let sid = getSid(req);
+  // No empty record here: memory is only used once there is something to store (writeSession).
   if (sid) {
-    if (!sessions.has(sid)) sessions.set(sid, {});
     setSidCookie(res, sid);
     return sid;
   }
   sid = crypto.randomBytes(24).toString('base64url');
-  sessions.set(sid, {});
+  req.ymSid = sid;
   setSidCookie(res, sid);
   return sid;
 }
@@ -303,6 +309,20 @@ function writeSession(req, res, patch) {
   else clearAuthCookie(res);
   return next;
 }
+
+// Free memory of idle visitors. A signed-in user is restored from the auth cookie on the next request.
+const IDLE_ANON_MS = 30 * 60 * 1000;
+const IDLE_AUTHED_MS = 24 * 60 * 60 * 1000;
+const MAX_STATS_ENTRIES = 50000;
+function pruneMemory(now = Date.now()) {
+  for (const [sid, s] of sessions) {
+    const idle = now - (stats.lastSeenBySid.get(sid) || s?.saved_at || s?.pending?.started_at || 0);
+    if (idle > (s?.access_token ? IDLE_AUTHED_MS : IDLE_ANON_MS)) sessions.delete(sid);
+  }
+  for (const [sid, ts] of stats.lastSeenBySid) if (now - ts > IDLE_AUTHED_MS) stats.lastSeenBySid.delete(sid);
+  for (const [key, v] of directLinkCache) if (v.expiresAt <= now) directLinkCache.delete(key);
+}
+setInterval(pruneMemory, 10 * 60 * 1000).unref();
 
 function clearSession(req, res) {
   const sid = getSid(req);
@@ -388,7 +408,7 @@ async function refreshYandexToken(session) {
   return null;
 }
 
-async function ymFetch(apiPath, { method='GET', query=null, body=null, token=null, session=null } = {}) {
+async function ymFetch(apiPath, { method='GET', query=null, body=null, contentType=null, token=null, session=null } = {}) {
   const url = new URL(YM_API + apiPath);
   if (query) for (const [k,v] of Object.entries(query)) if (v !== undefined && v !== null) url.searchParams.set(k, String(v));
   const headers = {
@@ -398,7 +418,7 @@ async function ymFetch(apiPath, { method='GET', query=null, body=null, token=nul
   };
   let payload = null;
   if (body && typeof body === 'object' && !(body instanceof Buffer)) { headers['content-type'] = 'application/x-www-form-urlencoded'; payload = Buffer.from(new URLSearchParams(Object.entries(body).map(([k,v])=>[k, String(v)])).toString()); }
-  else if (typeof body === 'string') { headers['content-type'] = 'application/json'; payload = Buffer.from(body); }
+  else if (typeof body === 'string') { headers['content-type'] = contentType || 'application/json'; payload = Buffer.from(body); }
   else if (body instanceof Buffer) payload = body;
   const resp = await requestUrl(url.toString(), { method, headers, body: payload });
   const ct = (resp.headers['content-type'] || '').toLowerCase();
@@ -413,20 +433,25 @@ function parseXmlTag(xml, tag) {
   return m ? m[1] : null;
 }
 
-const directLinkCache = new Map(); // trackId -> { url, codec, bitrate, expiresAt }
-const directLinkInflight = new Map(); // trackId -> Promise
+// Links depend on the account (subscription, region), so they are never shared between users.
+const directLinkCache = new Map(); // account + trackId -> { url, codec, bitrate, expiresAt }
+const directLinkInflight = new Map(); // account + trackId -> Promise
 const DIRECT_LINK_TTL_MS = 20 * 60 * 1000;
 
-function getCachedDirectLink(trackId) {
-  const key = String(trackId);
+function directLinkKey(trackId, session) {
+  const owner = crypto.createHash('sha256').update(String(session?.access_token || '')).digest('base64url').slice(0, 22);
+  return `${owner}:${trackId}`;
+}
+
+function getCachedDirectLink(key) {
   const hit = directLinkCache.get(key);
   if (hit && hit.expiresAt > Date.now()) return hit;
   if (hit) directLinkCache.delete(key);
   return null;
 }
 
-function setCachedDirectLink(trackId, value) {
-  directLinkCache.set(String(trackId), { ...value, expiresAt: Date.now() + DIRECT_LINK_TTL_MS });
+function setCachedDirectLink(key, value) {
+  directLinkCache.set(key, { ...value, expiresAt: Date.now() + DIRECT_LINK_TTL_MS });
 }
 
 async function resolveDirectLink(trackId, session = null) {
@@ -469,7 +494,7 @@ async function resolveDirectLink(trackId, session = null) {
       const sign = crypto.createHash('md5').update('XGRlBW9FXlekgbPrRHuSiA' + pathp.slice(1) + s).digest('hex');
       const direct = `https://${host}/get-mp3/${sign}/${ts}${pathp}`;
       const result = { url: direct, codec: candidate.codec, bitrate: candidate.bitrateInKbps };
-      setCachedDirectLink(trackId, result);
+      setCachedDirectLink(directLinkKey(trackId, session), result);
       return result;
     } catch (e) {
       lastErr = { error: e?.message || 'Download info fetch failed', status: 502 };
@@ -479,7 +504,7 @@ async function resolveDirectLink(trackId, session = null) {
 }
 
 async function getDirectLink(trackId, { force = false, session = null } = {}) {
-  const key = String(trackId);
+  const key = directLinkKey(trackId, session);
   if (force) {
     directLinkCache.delete(key);
   } else {
@@ -490,7 +515,7 @@ async function getDirectLink(trackId, { force = false, session = null } = {}) {
   if (!force && directLinkInflight.has(key)) return directLinkInflight.get(key);
   const p = (async () => {
     try {
-      return await resolveDirectLink(key, session);
+      return await resolveDirectLink(String(trackId), session);
     } finally {
       directLinkInflight.delete(key);
     }
@@ -764,7 +789,8 @@ async function proxyAudio(req, res, targetUrl, depth = 0, opts2 = {}) {
 
 function serveStatic(req, res, urlPath) {
   let p = urlPath === '/' ? '/index.html' : urlPath;
-  p = decodeURIComponent(p.split('?')[0]);
+  p = safeDecode(p.split('?')[0]);
+  if (p === null) { send(res, 400, 'Bad request'); return true; }
   let file = path.join(DIST, p);
   if (!file.startsWith(DIST)) { send(res, 403, 'Forbidden'); return true; }
   if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) {
@@ -1002,15 +1028,16 @@ load(); setInterval(load, 5000);
     const ymPath = url.pathname.replace('/api/ym', '');
     const method = req.method.toUpperCase();
     let body = null;
+    let ct = '';
     if (method !== 'GET' && method !== 'HEAD') {
       const raw = await readBody(req);
-      const ct = (req.headers['content-type'] || '');
+      ct = (req.headers['content-type'] || '');
       if (ct.includes('application/json')) { try { body = JSON.parse(raw || '{}'); } catch { body = raw; } }
       else body = raw;
     }
     const q = {};
     for (const [k,v] of url.searchParams.entries()) q[k]=v;
-    const r = await ymFetch(ymPath, { method, query: q, body, session: s });
+    const r = await ymFetch(ymPath, { method, query: q, body, contentType: ct, session: s });
     return sendJson(res, r.status, r.data);
   }
 
@@ -1054,7 +1081,8 @@ load(); setInterval(load, 5000);
       res.setHeader('Cache-Control', 'no-store');
       return sendJson(res, 401, { error: 'Not authorized' });
     }
-    const trackId = decodeURIComponent(m[1]);
+    const trackId = safeDecode(m[1]);
+    if (trackId === null) return sendJson(res, 400, { error: 'Bad track id' });
 
     let r = await getDirectLink(trackId, { session: s });
     if (r.error || !r.url) r = await getDirectLink(trackId, { force: true, session: s });
@@ -1079,7 +1107,8 @@ load(); setInterval(load, 5000);
 
 const server = http.createServer(async (req, res) => {
   try {
-    const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+    let url;
+    try { url = new URL(req.url, `http://${req.headers.host || 'localhost'}`); } catch { return sendJson(res, 400, { error: 'Bad request' }); }
     trackStats(req, url);
     if (url.pathname.startsWith('/api/')) return await handleApi(req, res, url);
     return serveStatic(req, res, url.pathname);
