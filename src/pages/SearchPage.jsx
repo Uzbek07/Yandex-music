@@ -22,7 +22,7 @@ export default function SearchPage() {
   const [err, setErr] = useState(null)
 
   useEffect(() => {
-    if (!dq) { setTracks([]); setArtists([]); setAlbums([]); setPlaylists([]); setBest(null); setErr(null); return }
+    if (!dq) { setTracks([]); setArtists([]); setAlbums([]); setPlaylists([]); setBest(null); setErr(null); setLoading(false); return }
     let dead = false
     setLoading(true); setErr(null)
     ym.get('/search', { text: dq, type: 'all', page: 0 }).then(data => {

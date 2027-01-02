@@ -42,8 +42,8 @@ export default function ProfilePage({ theme }) {
 
         <div className="profile-row">
           <div>
-            <div className="label">Лайков (локально)</div>
-            <div className="desc">Отмечено сердцем в этом приложении</div>
+            <div className="label">Лайков</div>
+            <div className="desc">Треки в «Мне нравится» Яндекс Музыки</div>
           </div>
           <div style={{fontWeight:700, fontSize:18, color:'var(--accent)'}}>{likedIds.size}</div>
         </div>
